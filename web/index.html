@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="dark"><meta name="referrer" content="no-referrer">
+<title>Vice City Save Vault</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script>
+</head><body>
+<svg class="defs" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
+<symbol id="i-coffee" viewBox="0 0 24 24"><path d="M4 10h13v6a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4zM17 11h2a3 3 0 1 1 0 6h-2M5 22h12M7 3v3m4-4v4m4-3v3"/></symbol>
+<symbol id="i-archive" viewBox="0 0 24 24"><path d="M3 4h18v5H3zM5 9v11h14V9M10 13h4"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+<symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 4v16h16M8 16v-4m5 4V8m5 8v-6"/></symbol>
+<symbol id="i-sliders" viewBox="0 0 24 24"><path d="M3 7h7m4 0h7M3 17h3m4 0h11"/><circle cx="12" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></symbol>
+<symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7V5h6l2 2h10v13H3z"/></symbol>
+<symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 5v5h-5M4 19v-5h5M5 9a7 7 0 0 1 12-4l3 5M4 14l3 5a7 7 0 0 0 12-3"/></symbol>
+<symbol id="i-restore" viewBox="0 0 24 24"><path d="M3 5v6h6M3 11a9 9 0 1 1 2 7m7-12v6l4 2"/></symbol>
+<symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+<symbol id="i-import" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
+<symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v9M7 6a8 8 0 1 0 10 0"/></symbol>
+<symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+</defs></svg>
+<div class="shell">
+<header class="mast"><a href="#vault" id="home-link" class="brand" aria-label="Vice City Save Vault"><svg viewBox="0 0 40 37" aria-hidden="true" class="brand-glyph"><path d="M1 3h7l12 23 12-23h7L20 37z" fill="#ffb190"/><path d="M11 3h6l3 6 3-6h6l-9 17z" fill="#7acec7"/></svg><span>Vice City <b>Save Vault</b></span></a><div class="mast-right"><span class="local"><i></i><span data-i="local"></span></span><button type="button" class="lang" id="lang-btn" aria-label="Switch to English">EN</button></div></header>
+<main id="main">
+<div class="banner" id="hero"><div class="banner-inner"><h1 id="page-title" tabindex="-1"></h1><p id="hero-note"></p><button class="primary" id="hero-cta" type="button"><svg class="ic"><use href="#i-plus"></use></svg><span></span></button></div></div>
+<nav class="view-nav" aria-label="Разделы" id="view-nav"><button type="button" data-view="vault" aria-current="page"><svg class="ic"><use href="#i-archive"/></svg><span data-i="archive"></span></button><button type="button" data-view="stats"><svg class="ic"><use href="#i-chart"/></svg><span data-i="stats"></span></button><button type="button" data-view="setup"><svg class="ic"><use href="#i-sliders"/></svg><span data-i="settings"></span></button></nav>
+<div id="notice" role="status" aria-live="polite" hidden></div><div id="warnings" role="status" hidden></div>
+<section id="v-vault" class="view"><div class="vault-grid"><div class="history"><div class="section-head"><h2 data-i="history"></h2><button class="text-btn" type="button" id="refresh"><svg class="ic"><use href="#i-refresh"/></svg><span data-i="refresh"></span></button></div><div id="snap-list"></div><button id="import-btn" class="secondary import" type="button"><svg class="ic"><use href="#i-import"/></svg><span data-i="import"></span></button></div>
+<aside class="ledger"><div class="section-head"><h2 data-i="connection"></h2><button class="icon-btn" type="button" id="to-settings"><svg class="ic"><use href="#i-sliders"/></svg></button></div><dl class="facts"><dt data-i="saveFolder"></dt><dd id="src-short"></dd><dt data-i="destFolder"></dt><dd id="dst-short"></dd><dt data-i="mode"></dt><dd id="mode-short"></dd></dl><p class="muted small" id="watch-detail"></p><details class="file-preview" id="preview" hidden><summary id="preview-summary"></summary><ul id="preview-files"></ul></details><button class="wide-link" type="button" id="open-stats"><span data-i="openStats"></span><svg class="ic"><use href="#i-arrow"/></svg></button></aside></div></section>
+<section id="v-stats" class="view" hidden><section class="game-strip"><div class="section-head"><h2 data-i="gameStats"></h2><span class="game-source" id="game-source"></span></div><div id="game-facts"></div></section><div class="section-head"><h2 data-i="snapshotStats"></h2><button type="button" class="text-btn" id="stats-refresh"><svg class="ic"><use href="#i-refresh"/></svg><span data-i="refresh"></span></button></div><div class="metrics" id="metrics"></div><div class="chart-section"><div class="section-head"><h3 data-i="volume"></h3><span class="meta" id="chart-meta"></span></div><div id="chart"></div></div></section>
+<section id="v-setup" class="view" hidden><form id="setup-form"><div class="section-head"><h2 data-i="folders"></h2><button class="text-btn" id="detect" type="button"><svg class="ic"><use href="#i-folder"/></svg><span data-i="detect"></span></button></div><div class="setup-grid"><div class="fields">
+<label for="source" data-i="saveFolder"></label><p class="hint" id="source-hint" data-i="sourceHint"></p><div class="path-control"><input id="source" autocomplete="off" spellcheck="false" aria-describedby="source-hint"><button type="button" class="secondary browse" data-pick="source"><svg class="ic"><use href="#i-folder"/></svg><span data-i="browse"></span></button></div>
+<label for="dest" data-i="destFolder"></label><p class="hint" id="dest-hint" data-i="destHint"></p><div class="path-control"><input id="dest" required autocomplete="off" spellcheck="false" aria-describedby="dest-hint"><button type="button" class="secondary browse" data-pick="dest"><svg class="ic"><use href="#i-folder"/></svg><span data-i="browse"></span></button></div>
+</div><aside class="cloud-note"><svg class="ic"><use href="#i-folder"/></svg><h3 data-i="cloudTitle"></h3><p data-i="cloudText"></p><p data-i="cloudText2"></p></aside></div>
+<div class="mode-section"><h3 data-i="backupMode"></h3><div class="mode-options"><label class="radio-row"><input type="radio" name="watch" id="manual" value="manual" checked><span><b data-i="manual"></b><small data-i="manualHint"></small></span></label><label class="radio-row"><input type="radio" name="watch" id="auto" value="auto"><span><b data-i="auto"></b><small data-i="autoHint"></small></span></label></div><div id="proc-wrap" hidden><label for="process" data-i="process"></label><p class="hint" id="process-hint" data-i="processHint"></p><input id="process" type="text" autocomplete="off" spellcheck="false" aria-describedby="process-hint" placeholder="game.exe"></div></div>
+<button type="submit" class="primary" id="save-config"><span data-i="apply"></span><svg class="ic"><use href="#i-arrow"/></svg></button>
+</form></section>
+</main><footer><span data-i="footer"></span><div class="foot-actions"><button type="button" class="text-btn" id="support-btn"><svg class="ic"><use href="#i-coffee"/></svg><span data-i="coffee"></span></button><button id="quit" type="button" class="text-btn"><svg class="ic"><use href="#i-power"/></svg><span data-i="quit"></span></button></div></footer>
+</div>
+<dialog id="confirm"><form method="dialog" id="dialog-form"><div class="dialog-top"><svg class="ic" aria-hidden="true"><use href="#i-restore"/></svg><button class="icon-btn" type="button" id="dialog-x"><svg class="ic"><use href="#i-close"/></svg></button></div><h2 id="dlg-title"></h2><p id="dlg-body"></p><div class="dialog-actions"><button type="button" class="secondary" id="dlg-cancel" data-i="cancel" autofocus></button><button id="dlg-ok" type="button" class="primary"></button></div></form></dialog>
+<dialog id="coffee-modal" aria-labelledby="coffee-title" aria-describedby="coffee-copy"><h2 id="coffee-title" data-i="coffee"></h2><p id="coffee-copy" data-i="coffeeText"></p><img id="coffee-qr" width="210" height="210" alt="QR Ozon Bank"><p class="small" data-i="coffeeNote"></p><button id="coffee-close" type="button" class="secondary" data-i="close" autofocus></button></dialog>
+<noscript>Для локального интерфейса включите JavaScript в браузере. This local app needs JavaScript.</noscript>
+</body></html>
