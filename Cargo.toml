@@ -1,0 +1,56 @@
+[package]
+name = "vice-city-save-vault"
+version = "0.8.6"
+edition = "2024"
+rust-version = "1.100.1"
+description = "Local personal save management and a private dashboard"
+
+[[bin]]
+name = "vice-city-save-vault"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = { version = "=1.0.157", features = ["raw_value"] }
+sha2 = { version = "=0.10.9", features = ["compress"] }
+md-5 = "0.10"
+zip = { version = "2.4", default-features = false, features = ["deflate"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+uuid = { version = "1", features = ["v4"] }
+tempfile = "3"
+fs2 = "0.4"
+unicode-normalization = "0.1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "json"] }
+tiny_http = "=0.12.0"
+base64 = "0.22"
+rand = "0.8"
+subtle = "2.6"
+url = "2.5"
+regex = "1"
+open = "5.4"
+thiserror = "2"
+ctrlc = "3.5"
+zeroize = "=1.9.2"
+iced-x86 = { version = "=1.21.0", default-features = false, features = ["std", "decoder", "instr_info"] }
+lzma-rs = "=0.3.0"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+wry = "=0.58.2"
+tao = "=0.38.0"
+webview2-com = "=0.39.1"
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole"] }
+rfd = { version = "0.17", default-features = false }
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security_Cryptography",
+  "Win32_System_Memory", "Win32_System_Console", "Win32_System_Threading",
+  "Win32_System_Diagnostics_ToolHelp", "Win32_UI_WindowsAndMessaging"
+] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = true
+codegen-units = 1

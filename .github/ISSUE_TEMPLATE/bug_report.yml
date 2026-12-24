@@ -15,8 +15,8 @@ body:
   - type: input
     id: environment
     attributes:
-      label: Windows, Python and vault type
-      placeholder: Windows 11 / Python 3.12 / local folder or provider's mirrored folder
+      label: Windows, WebView2 and vault type
+      placeholder: Windows 11 / WebView2 / Google Drive, Yandex Disk or local folder
     validations:
       required: true
   - type: textarea
