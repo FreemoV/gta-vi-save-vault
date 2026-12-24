@@ -1,0 +1,83 @@
+name: Publish verified 0.1.0 preview
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-preview-0.1.0.yml']
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  publish:
+    if: github.repository == 'FreemoV/gta-vi-save-vault'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Verify the exact successful build and publish its release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BUILD_RUN: '51518129672'
+          CI_RUN: '51518129740'
+          ARTIFACT_ID: '17739663662'
+          COMMIT_SHA: '046b4202eb27c0ce1dc3c6ab9f823da3d6323fdd'
+          ZIP_SHA256: 'e4cd6cf7a6e15fb87ed96635da457c2deaf4f5c5abb135e8c8502a1c2ee4fbc6'
+          TAG: '0.1.0-preview'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for run in "$BUILD_RUN" "$CI_RUN"; do
+            gh api "repos/$GH_REPO/actions/runs/$run" | jq -e --arg sha "$COMMIT_SHA" '.head_sha == $sha and .status == "completed" and .conclusion == "success"' >/dev/null
+          done
+          gh api "repos/$GH_REPO/actions/artifacts/$ARTIFACT_ID" | jq -e --arg sha "$COMMIT_SHA" --argjson run "$BUILD_RUN" '.name == "windows-builds-and-checksums" and .expired == false and .workflow_run.id == $run and .workflow_run.head_sha == $sha' >/dev/null
+          mkdir -p dist
+          gh run download "$BUILD_RUN" --name windows-builds-and-checksums --dir dist
+          cd dist
+          echo "$ZIP_SHA256  vice-city-save-vault-windows-x64.zip" | sha256sum --check
+          python3 - <<'PY'
+          import pathlib, struct, zipfile
+          source = pathlib.Path('vice-city-save-vault-windows-x64.zip')
+          with zipfile.ZipFile(source) as bundle:
+              assert bundle.testzip() is None
+              chosen = bundle.getinfo('vice-city-save-vault-windows-x64/Vice City Save Vault.exe')
+              assert 1_000_000 < chosen.file_size < 64 * 1024 * 1024
+              data = bundle.read(chosen)
+              offset = struct.unpack_from('<I', data, 0x3c)[0]
+              assert data[:2] == b'MZ' and data[offset:offset+4] == b'PE\x00\x00'
+              assert struct.unpack_from('<H', data, offset + 4)[0] == 0x8664
+              pathlib.Path('Vice-City-Save-Vault.exe').write_bytes(data)
+          PY
+          sha256sum Vice-City-Save-Vault.exe vice-city-save-vault-windows-x64.zip > SHA256SUMS.txt
+          if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo 'Release already exists; refusing to overwrite its files.'
+            exit 1
+          fi
+          if gh api "repos/$GH_REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            test "$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)" = "$COMMIT_SHA"
+          fi
+          cat > RELEASE_NOTES.md <<'NOTES'
+          ## First public preview — Windows x64
+
+          Download the portable Windows executable or the ZIP containing the executable, instructions and third-party notices. No separate Python installation is required. This is an unsigned preview: verify the SHA-256 checksum before running.
+
+          - Local-first game save backup, integrity-checked import and confirmed restore with safety copy.
+          - Manual snapshots and optional backup after game exit while the utility is open.
+          - On-demand local statistics; supported launcher-reported time and save metadata, RU/EN, optional author support.
+          - Cloud via an official provider's private local sync folder; the app does not collect credentials or verify cloud upload.
+
+          Test on a copy of saves first. Close the game and launcher before backup or restore. Snapshot ZIPs are not encrypted by the app. No game files, DRM bypass or official PC port is included.
+
+          Verified: 43 automated tests, Windows/Linux CI, synthetic native Windows round trips and browser checks, and smoke-test of the extracted standalone package. Live cloud transfer and live-save restoration remain unverified.
+
+          [Vote on the default backup mode](https://github.com/FreemoV/gta-vi-save-vault/issues/1) · [Report an issue](https://github.com/FreemoV/gta-vi-save-vault/issues/new/choose)
+
+          ### Русский
+          Скачай ZIP x64, распакуй и запусти Vice City Save Vault.exe. Для облака войди в официальный клиент синхронизации, выбери локально доступную папку. Первую проверку делай на копии сейвов. Это preview, не официальный продукт Rockstar.
+          NOTES
+          gh release create "$TAG" --repo "$GH_REPO" --target "$COMMIT_SHA" --prerelease --latest=false --title 'Vice City Save Vault 0.1.0 — Windows Preview' --notes-file RELEASE_NOTES.md Vice-City-Save-Vault.exe vice-city-save-vault-windows-x64.zip SHA256SUMS.txt
+          gh release view "$TAG" --repo "$GH_REPO" --json url,isDraft,isPrerelease,assets
