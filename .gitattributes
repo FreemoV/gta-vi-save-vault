@@ -1,0 +1,2 @@
+# Preserve byte-exact sources, embedded assets and pinned license digests on every checkout.
+* -text
