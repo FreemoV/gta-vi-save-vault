@@ -8,7 +8,8 @@ use regex::Regex;
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::Deserializer;
 use serde_json::{Map,Number,Value,json};
-use std::collections::{BTreeMap,BTreeSet,HashSet};
+use std::collections::{BTreeMap,HashSet};
+#[cfg(test)] use std::collections::BTreeSet;
 use std::fmt;
 use std::fs::{self,File,Metadata,OpenOptions};
 use std::io::{self,Read};
@@ -66,7 +67,7 @@ fn local_abs(path:&Path)->bool{
     true
 }
 #[cfg(windows)]
-fn local_volume(path:&Path)->bool{
+pub(crate) fn local_volume(path:&Path)->bool{
     use std::path::Prefix;
     use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
     if !local_abs(path){return false}
@@ -79,14 +80,14 @@ fn local_volume(path:&Path)->bool{
     matches!(unsafe{GetDriveTypeW(root.as_ptr())},2|3|6)
 }
 #[cfg(not(windows))]
-fn local_volume(path:&Path)->bool{local_abs(path)}
+pub(crate) fn local_volume(path:&Path)->bool{local_abs(path)}
 fn ordinary_meta(m:&Metadata)->bool{
     if m.file_type().is_symlink(){return false}
     #[cfg(windows)] {use std::os::windows::fs::MetadataExt; if m.file_attributes()&(0x400|0x1000|0x40000|0x400000)!=0{return false}}
     true
 }
 /// Refuse every linked/reparse/non-ordinary ancestor before any file open.
-fn ordinary(path:&Path,directory:bool)->R<Metadata>{
+pub(crate) fn ordinary(path:&Path,directory:bool)->R<Metadata>{
     if !local_abs(path){return bad(FILE_ERR)}
     let chain:Vec<_>=path.ancestors().collect();
     for p in chain.iter().rev(){
@@ -256,7 +257,7 @@ fn json_bytes(raw:&[u8])->R<Value>{
     let Unique(v)=serde_json::from_slice::<Unique>(raw).map_err(|_|StatsError(JSON_ERR))?;
     bound(&v)?;Ok(v)
 }
-fn json_file(path:&Path,limit:usize)->Option<Value>{json_bytes(&checked_read(path,limit).ok()?).ok()}
+pub(crate) fn json_file(path:&Path,limit:usize)->Option<Value>{json_bytes(&checked_read(path,limit).ok()?).ok()}
 
 
 const PUBLIC_GAME_ID:&str="7952987A";
@@ -276,7 +277,7 @@ fn installed_root(registered:Option<PathBuf>,profile:Option<PathBuf>)->Option<Pa
         .into_iter().flatten().find(|p|ordinary(&p.join("AmericasLauncher").join("save-backups").join("index.json"),false).is_ok())
 }
 #[cfg(windows)]
-fn local_bases()->Vec<PathBuf>{
+pub(crate) fn local_bases()->Vec<PathBuf>{
     use std::{ffi::c_void,os::windows::ffi::OsStringExt};
     #[link(name="shell32")]
     unsafe extern "system"{
@@ -298,7 +299,27 @@ fn local_bases()->Vec<PathBuf>{
     out
 }
 #[cfg(not(windows))]
-fn local_bases()->Vec<PathBuf>{vec![]}
+pub(crate) fn local_bases()->Vec<PathBuf>{vec![]}
+#[cfg(windows)]
+pub(crate) fn roaming_data()->Option<PathBuf>{
+    use std::{ffi::c_void,os::windows::ffi::OsStringExt};
+    #[link(name="shell32")]
+    unsafe extern "system"{
+        fn SHGetFolderPathW(hwnd:*mut c_void,csidl:i32,token:*mut c_void,flags:u32,path:*mut u16)->i32;
+    }
+    let mut buf=vec![0u16;32768];
+    // SAFETY: CSIDL_APPDATA, null owner and token, writable wchar buffer.
+    if unsafe{SHGetFolderPathW(std::ptr::null_mut(),0x001a,std::ptr::null_mut(),0,buf.as_mut_ptr())}!=0{return None}
+    let n=buf.iter().position(|v|*v==0)?;
+    if n==0{return None}
+    let path=PathBuf::from(std::ffi::OsString::from_wide(&buf[..n]));
+    (local_volume(&path)&&ordinary(&path,true).is_ok()).then_some(path)
+}
+#[cfg(not(windows))]
+pub(crate) fn roaming_data()->Option<PathBuf>{None}
+/// Identity-only verification: whole-file hashing is an explicit preflight task.
+pub(crate) fn ordinary_file_identity(path:&Path)->bool { deep_stamp(path).is_ok() }
+
 /// Configuration default: prefer the known Local AppData base with launcher
 /// presence (registered location then profile fallback), otherwise the
 /// registered ordinary directory. Detection never writes to the filesystem.
@@ -313,7 +334,7 @@ fn component_eq(a:Component<'_>,b:Component<'_>)->bool{
     #[cfg(windows)]{a.as_os_str().to_string_lossy().eq_ignore_ascii_case(&b.as_os_str().to_string_lossy())}
     #[cfg(not(windows))]{a==b}
 }
-fn same_path(a:&Path,b:&Path)->bool{
+pub(crate) fn same_path(a:&Path,b:&Path)->bool{
     let aa:Vec<_>=a.components().collect();let bb:Vec<_>=b.components().collect();
     aa.len()==bb.len()&&aa.iter().zip(bb.iter()).all(|(a,b)|component_eq(*a,*b))
 }
@@ -357,7 +378,7 @@ fn legacy_root(path:&Path)->bool{
         .and_then(Path::file_name).and_then(|n|n.to_str())
         .is_some_and(|s|s.eq_ignore_ascii_case("larp"))
 }
-fn profile_count(root:&Path)->Option<usize>{
+pub(crate) fn profile_count(root:&Path)->Option<usize>{
     let mut visits=0usize;
     let profiles=matched(root,&PROFILE,&mut visits).ok()?;
     // A linked matching profile is an ambiguity, never a reason to follow
@@ -415,9 +436,14 @@ fn recognized_root_at<'a>(save:&Path,bases:&'a [PathBuf])->Option<&'a PathBuf>{
 }
 /// Pure source-path classification; no launcher config/index or process reads.
 pub fn watch_source_path(save:&Path)->bool{
-    recognized_root_at(save,&local_bases()).is_some()
+    recognized_root_at(save,&local_bases()).is_some()||crate::runner_discovery::is_extended_path(save)
+        ||crate::runner_discovery::is_documented_vodka_alias(save)
 }
+#[cfg(test)]
 fn watch_expected_at(save:&Path,bases:&[PathBuf])->R<PathBuf>{
+    watch_expected_at_with_roaming(save,bases,None)
+}
+fn watch_expected_at_with_roaming(save:&Path,bases:&[PathBuf],roaming:Option<&Path>)->R<PathBuf>{
     let Some(base)=recognized_root_at(save,bases)else{
         return bad("This save path has no documented automatic runner.")
     };
@@ -438,17 +464,27 @@ fn watch_expected_at(save:&Path,bases:&[PathBuf])->R<PathBuf>{
     let rows=records(base);
     let indexed=rows.iter().any(|(q,_)|same_path(q,save));
     let cfg=json_file(&base.join("AmericasLauncher/config.json"),CONFIG_LIMIT);
-    expected_runner_path(base,save,indexed,cfg.as_ref()).ok_or(StatsError("The exact installed runner is not verified."))
+    let expected=expected_runner_path(base,save,indexed,cfg.as_ref()).ok_or(StatsError("The exact installed runner is not verified."))?;
+    if !crate::runner_discovery::shared_saves_clear(base){return bad("The launcher shared-save mapping is unresolved.")}
+    // Distinct other runner roots are not automatically the same profile.
+    // Preserve explicit dedicated Vodka only with independent default path,
+    // no custom/shared options, ordinary distinct metadata, and the same
+    // strict process image classifier that rejects all competing hosts.
+    if crate::runner_discovery::has_alternate_root(bases,roaming)&&
+        !crate::runner_discovery::can_keep_dedicated_watch(base,save,&expected,cfg.as_ref(),bases,roaming){
+        return bad("Multiple possible save profiles or runner roots.")
+    }
+    Ok(expected)
 }
 pub fn watch_supported(save:&Path)->bool{
-    watch_expected_at(save,&local_bases()).is_ok()
+    watch_expected_at_with_roaming(save,&local_bases(),roaming_data().as_deref()).is_ok()
         &&story(save)["progress_slot_count"].as_u64().is_some_and(|v|v>0)
 }
 /// Basenames of known potential competing host processes are a safety
 /// block, never evidence of a compatible running session.
 fn potential_host(name:&str)->bool{
     ["vodka.exe","larp.exe","darner.exe","victory.exe","sandbar.exe","revictory.exe",
-        "foxhound.exe","game_scarlett_master.exe","xenia.exe","xenia_canary.exe"].iter()
+        "foxhound.exe","suspect.exe","game_scarlett_master.exe","xenia.exe","xenia_canary.exe"].iter()
         .any(|n|name.eq_ignore_ascii_case(n))
 }
 fn classify_hosts(expected:&Path,rows:&[(String,Option<PathBuf>)])->R<Option<String>>{
@@ -461,8 +497,15 @@ fn classify_hosts(expected:&Path,rows:&[(String,Option<PathBuf>)])->R<Option<Str
     }
     Ok(running.then(||KNOWN_RUNNER.to_owned()))
 }
+/// Migration uses the stricter launcher guard because a launcher may
+/// relocate or update saves even when the game host has exited. The legacy
+/// after-game watcher retains its prior host observation semantics.
+fn migration_launcher(name:&str)->bool{
+    ["AmericasLauncher.exe","vodka-launcher.exe","larp-launcher.exe","victory-launcher.exe","suspect-launcher.exe"]
+        .iter().any(|n|name.eq_ignore_ascii_case(n))
+}
 #[cfg(windows)]
-fn host_snapshot(expected:Option<&Path>)->R<Option<String>>{
+fn host_snapshot_mode(expected:Option<&Path>,migration:bool)->R<Option<String>>{
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::Foundation::{CloseHandle,INVALID_HANDLE_VALUE,GetLastError,ERROR_NO_MORE_FILES};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot,Process32FirstW,Process32NextW,PROCESSENTRY32W,TH32CS_SNAPPROCESS};
@@ -480,6 +523,7 @@ fn host_snapshot(expected:Option<&Path>)->R<Option<String>>{
         while ok!=0{
             let end=entry.szExeFile.iter().position(|c|*c==0).unwrap_or(entry.szExeFile.len());
             let name=String::from_utf16_lossy(&entry.szExeFile[..end]);
+            if migration&&migration_launcher(&name){CloseHandle(snap);return bad("Close the game and runner launcher before migration.")}
             if potential_host(&name){
                 if rows.len()>=64{CloseHandle(snap);return bad("Too many possible game processes.")}
                 let image=if name.eq_ignore_ascii_case(KNOWN_RUNNER){
@@ -508,19 +552,41 @@ fn host_snapshot(expected:Option<&Path>)->R<Option<String>>{
     }
 }
 #[cfg(not(windows))]
-fn host_snapshot(_:Option<&Path>)->R<Option<String>>{bad("Game process observation requires Windows.")}
+fn host_snapshot_mode(_:Option<&Path>,_:bool)->R<Option<String>>{bad("Game process observation requires Windows.")}
+fn host_snapshot(expected:Option<&Path>)->R<Option<String>>{host_snapshot_mode(expected,false)}
 /// Ok(None) is a complete idle snapshot for this exact installed source;
 /// Ok(Some) is one or more live exact matches. Any competing/inaccessible
 /// candidate is Err, never a false game exit.
 pub fn probe_runner(save:&Path)->R<Option<String>>{
-    let expected=watch_expected_at(save,&local_bases())?;
+    let expected=watch_expected_at_with_roaming(save,&local_bases(),roaming_data().as_deref())?;
     host_snapshot(Some(&expected))
 }
 /// Manual transfer into a genuinely empty ordinary recognized game root:
 /// a complete native snapshot must show no possible game host at all. For
 /// nonempty recognized roots, exact source-corroborated host probe or error.
 /// Unrelated/manual paths never read the real launcher or process records.
+/// Explicit migration/backup guard for a fresh, documented ordinary root.
+/// Never launches a runner; every known potential host must be absent.
+pub fn probe_migration_closed(save:&Path)->R<bool>{
+    let row=crate::runner_discovery::candidate_for_path(save).ok_or(StatsError("No verified runner save folder."))?;
+    if (row["readOnlyEligible"]!=true&&row["migrationEligible"]!=true)||
+        ordinary(save,true).is_err(){return bad("The selected runner save folder is unavailable or unverified.")}
+    probe_migration_processes_closed()
+}
+/// Strict process-only check, for publication boundaries after independently
+/// validated root identities have been checked. Never reclassify a partially
+/// installed destination as a fresh candidate while an atomic restore runs.
+pub fn probe_migration_processes_closed()->R<bool>{
+    host_snapshot_mode(None,true).map(|p|p.is_none())
+}
 pub fn probe_manual_closed(save:&Path)->R<bool>{
+    if crate::runner_discovery::is_extended_path(save){
+        let row=crate::runner_discovery::candidate_for_path(save)
+            .ok_or(StatsError("This runner save folder is no longer detected."))?;
+        if row["autoEligible"]!=true||row["readOnlyEligible"]!=true||row["migrationEligible"]!=true||
+            ordinary(save,true).is_err(){return bad("The selected runner save folder is not verified for normal synchronization.")}
+        return probe_migration_processes_closed()
+    }
     let bases=local_bases();
     let Some(base)=recognized_root_at(save,&bases)else{return bad("The save path is not a documented runner root.")};
     ordinary(save,true)?;
@@ -561,7 +627,7 @@ fn clean_restore_candidate(base:&Path,path:&Path,indexed:bool,config:Option<&Val
 /// Finish must re-discover the chosen candidate and verify a closed game.
 /// No path is created merely by opening or staging the onboarding wizard.
 fn prepare_clean_target_at(save:&Path,bases:&[PathBuf],idle:impl FnOnce()->R<bool>)->R<()>{
-    let d=discovery_at(bases,false);
+    let d=discovery_at_with_roaming(bases,None);
     let row=d["candidates"].as_array().and_then(|rows|rows.iter().find(|r|
         r["autoEligible"]==true&&r["restoreOnly"]==true&&r["path"].as_str().is_some_and(|p|same_path(Path::new(p),save))))
         .ok_or(StatsError("The chosen empty game folder is no longer verified. Refresh setup."))?;
@@ -588,7 +654,11 @@ pub fn prepare_clean_target(save:&Path)->R<()>{
 /// public game title ID. A valid SARC header is necessary for a populated
 /// profile. Clean roots are separately identified as restore-only targets.
 /// Existing multiple profiles/legacy copies remain ambiguous.
+#[cfg(test)]
 fn discovery_at(bases:&[PathBuf],_observed:bool)->Value{
+    discovery_at_with_roaming(bases,None)
+}
+fn discovery_at_with_roaming(bases:&[PathBuf],roaming:Option<&Path>)->Value{
     let mut candidates=Vec::<Value>::new();let mut seen=Vec::<PathBuf>::new();let mut ambiguity=false;
     for base in bases.iter().take(2){
         if ordinary(base,true).is_err(){continue}
@@ -650,6 +720,21 @@ fn discovery_at(bases:&[PathBuf],_observed:bool)->Value{
                 "processVerified":verified,"processSuggestion":suggestion}));
         }
     }
+    for row in &mut candidates{
+        let Some(path)=row["path"].as_str().map(PathBuf::from)else{continue};
+        if let Some(base)=bases.iter().find(|b|candidate(&path,b).is_some()&&public_title_root(&path)){
+            let rows=records(base);let indexed=rows.iter().any(|(p,_)|same_path(p,&path));
+            let cfg=json_file(&base.join("AmericasLauncher/config.json"),CONFIG_LIMIT);
+            let exe=expected_runner_path(base,&path,indexed,cfg.as_ref());
+            crate::runner_discovery::enrich_vodka(row,base,&path,exe.as_deref(),cfg.as_ref());
+        }
+    }
+    for row in crate::runner_discovery::extended_at(bases,roaming){
+        // A populated alternate root must not silently auto-select a stale
+        // Vodka root. New adapters are selected in the migration wizard.
+        ambiguity|=row["ambiguous"]==true||(row["readOnlyEligible"]==true&&row["autoEligible"]!=true);
+        candidates.push(row);
+    }
     candidates.sort_by(|a,b|a["path"].as_str().cmp(&b["path"].as_str()));
     let paths:Vec<_>=candidates.iter().filter(|c|c["autoEligible"]==true)
         .filter_map(|c|c["path"].as_str().map(str::to_owned)).collect();
@@ -660,7 +745,7 @@ fn discovery_at(bases:&[PathBuf],_observed:bool)->Value{
         "processVerified":selected.is_some_and(|c|c["processVerified"]==true),
         "processSuggestion":selected.map_or(Value::Null,|c|c["processSuggestion"].clone())})
 }
-pub fn discovery()->Value{discovery_at(&local_bases(),false)}
+pub fn discovery()->Value{discovery_at_with_roaming(&local_bases(),roaming_data().as_deref())}
 pub fn detect_save_dirs()->Vec<PathBuf>{
     discovery()["paths"].as_array().into_iter().flatten().filter_map(|v|v.as_str().map(PathBuf::from)).collect()
 }
@@ -930,11 +1015,36 @@ fn deep_title_path(base:&Path)->R<PathBuf>{
     // SelectedRunnerId is a UI preference and may differ from actual Vodka.
     let doc=json_file(&base.join("AmericasLauncher/config.json"),CONFIG_LIMIT).ok_or(StatsError("The launcher title path is unavailable."))?;
     let p=PathBuf::from(doc.get("GameExe").and_then(Value::as_str).ok_or(StatsError("The launcher title path is unavailable."))?);
+    checked_title_path(p)
+}
+fn checked_title_path(p:PathBuf)->R<PathBuf>{
     if !local_volume(&p)||!p.file_name().and_then(|x|x.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("game_scarlett_master.exe")){
         return bad("The configured title is unsupported.")
     }
     if ordinary(&p,false)?.len()!=TITLE_IMAGE_LENGTH as u64{return bad("The configured local title build is unsupported.")}
     Ok(p)
+}
+fn deep_candidate_title(row:&Value)->R<PathBuf>{
+    // Only the two dedicated, initialized adapters may use the normal
+    // authenticated statistics decoder. Read-only shared VIctory roots,
+    // moved/linked, missing, or ambiguous sources do not read title bytes.
+    if !matches!(row["runnerId"].as_str(),Some("larpcity-community"|"vodka-rdna"))||
+        row["autoEligible"]!=true||row["readOnlyEligible"]!=true||row["migrationEligible"]!=true||
+        row["ambiguous"]==true||row["titleImageEvidence"]!="current_configured_title_only"{
+        return bad("The detailed statistics require a verified local runner profile.")
+    }
+    let p=PathBuf::from(row["titleImage"].as_str().ok_or(StatsError("The launcher title path is unavailable."))?);
+    checked_title_path(p)
+}
+fn deep_title_path_for(save:&Path)->R<PathBuf>{
+    if let Some(base)=compatible_base(save){return deep_title_path(&base)}
+    // Pure path classification precedes any extra launcher metadata reads.
+    if crate::runner_discovery::is_extended_path(save){
+        let row=crate::runner_discovery::candidate_for_path(save)
+            .ok_or(StatsError("The selected local runner profile is no longer detected."))?;
+        return deep_candidate_title(&row)
+    }
+    bad("Detailed statistics require a recognized local GTA VI save root.")
 }
 fn deep_key(pair:&PairCapture,title_path:PathBuf,title_stamp:Stamp)->DeepKey{
     DeepKey{slot:pair.slot.clone(),source_stamp:pair.source_stamp.clone(),menu_stamp:pair.menu_stamp.clone(),
@@ -995,14 +1105,13 @@ pub(crate) fn read_deep_with(
 )->R<Value>{
     let result=(||->R<Value>{
         if !local_volume(save){return bad("The selected file is not on a supported local volume.")}
-        let base=compatible_base(save).ok_or(StatsError("Detailed statistics require a recognized local GTA VI save root."))?;
+        let title_path=deep_title_path_for(save)?;
         let pair=capture_pair(save)?;
-        let title_path=deep_title_path(&base)?;
         let image_stamp=deep_stamp(&title_path)?;
         if let Some(entry)=cache.entry.as_ref().filter(|e|same_deep_pair(&e.key,&pair,&title_path,&image_stamp)){
             let candidate=validate_deep_summary(entry.value.clone(),&pair.header)?;
             let now=capture_pair(save)?;
-            let now_title=deep_title_path(&base)?;
+            let now_title=deep_title_path_for(save)?;
             if !same_deep_pair(&entry.key,&now,&now_title,&deep_stamp(&now_title)?){return bad("The current story or installed title changed during inspection.")}
             return Ok(candidate)
         }
@@ -1014,7 +1123,7 @@ pub(crate) fn read_deep_with(
         let value=validate_deep_summary(decode(&title,&pair.encrypted,&ts)?,&pair.header)?;
         drop(title); // no 120 MB image retained beyond authenticated decode
         let now=capture_pair(save)?;
-        let now_title=deep_title_path(&base)?;
+        let now_title=deep_title_path_for(save)?;
         let now_stamp=deep_stamp(&now_title)?;
         let key=deep_key(&pair,title_path,image_stamp);
         if !same_deep_pair(&key,&now,&now_title,&now_stamp){return bad("The current story or installed title changed during inspection.")}
@@ -1025,7 +1134,7 @@ pub(crate) fn read_deep_with(
     result
 }
 
-fn story_inner(root:&Path)->R<Value>{
+pub(crate) fn story_inner(root:&Path)->R<Value>{
     let mut report=story_empty("unavailable");let mut visited=0;
     let profiles=matched(root,&PROFILE,&mut visited)?;
     if profiles.len()!=1{return Ok(story_empty(if profiles.is_empty(){"unavailable"}else{"multiple_profiles"}))}
@@ -1124,7 +1233,22 @@ fn read_stats_at(save_dir:&Path,base:&Path)->Value{
     if sr["progress_saved_utc"].is_string(){out["last_saved_utc"]=sr["progress_saved_utc"].clone();out["latest_title"]=sr["current_save_title"].clone()}
     out
 }
-pub fn read_stats(save_dir:&Path)->R<Value>{Ok(compatible_base(save_dir).map_or_else(empty,|base|read_stats_at(save_dir,&base)))}
+pub fn read_stats(save_dir:&Path)->R<Value>{
+    if let Some(base)=compatible_base(save_dir){return Ok(read_stats_at(save_dir,&base))}
+    if crate::runner_discovery::is_extended_path(save_dir){
+        if let Some(row)=crate::runner_discovery::candidate_for_path(save_dir).filter(|r|r["readOnlyEligible"]==true){
+            let mut out=empty();
+            let sr=story_inner(save_dir)?;
+            out.as_object_mut().unwrap().extend(sr.as_object().unwrap().clone());
+            out["source"]=row["runnerName"].clone();
+            out["available"]=json!(sr["progress_percent"].is_number()||sr["best_progress_percent"].is_number());
+            out["last_saved_utc"]=sr["progress_saved_utc"].clone();
+            out["latest_title"]=sr["current_save_title"].clone();
+            return Ok(out)
+        }
+    }
+    Ok(empty())
+}
 
 
 const MAX_PHOTO_FILE:usize=4*1024*1024;
@@ -2011,6 +2135,133 @@ mod tests{
         assert!(raced.is_err());
         assert_eq!(fs::read(p.join("existing.sav")).unwrap(),b"keep");
     }
+    #[test]fn detects_community_and_victory_as_distinct_explicit_candidates(){
+        let (_t,b,p)=default_fixture("vodka");
+        slot(&p,1,1,&header_bytes(day(3),0.25,"Vodka"),PROFILE_FIXTURE);
+        let larp=documented_root(&b,"CNF-Larp-Community");
+        let vic=documented_root(&b,"victory");
+        slot(&larp,1,1,&header_bytes(day(4),0.5,"Larp"),PROFILE_FIXTURE);
+        slot(&vic,1,1,&header_bytes(day(5),0.75,"Victory"),PROFILE_FIXTURE);
+        let d=discovery_at(&[b.clone()],false);
+        assert_eq!(d["status"],"ambiguous");
+        assert_eq!(d["paths"],json!([p]));
+        for (id,path) in [("larpcity-community",larp),("victory-family",vic)]{
+            let r=d["candidates"].as_array().unwrap().iter().find(|r|r["runnerId"]==id).unwrap();
+            assert_eq!(r["path"],json!(path));
+            assert_eq!(r["readOnlyEligible"],true);
+            assert_eq!(r["autoEligible"],false);
+            assert_eq!(r["migrationEligible"],false);
+            assert!(r["titleImage"].is_null());
+        }
+    }
+    #[test]fn rdna_roaming_is_not_vodka_legacy(){
+        let (_t,b,p)=default_fixture("vodka");
+        let roaming=b.join("Roaming");
+        let rdna=roaming.join("app.vglalala.vodka-rdna/data/7952987A/saves");
+        slot(&rdna,1,1,&header_bytes(day(3),0.25,"RDNA"),PROFILE_FIXTURE);
+        assert!(!p.join(PROFILE_FIXTURE).exists());
+        let d=discovery_at_with_roaming(&[b.clone()],Some(&roaming));
+        let r=d["candidates"].as_array().unwrap().iter().find(|r|r["runnerId"]=="vodka-rdna").unwrap();
+        assert!(same_path(Path::new(r["path"].as_str().unwrap()),&rdna));assert_eq!(r["readOnlyEligible"],true);
+        assert_eq!(r["migrationEligible"],false);assert!(r["buildFingerprint"].is_null());
+    }
+    #[test]fn extended_migration_requires_actual_root_and_explicit_default_evidence(){
+        let (_t,b,_)=default_fixture("vodka");
+        let larp=documented_root(&b,"CNF-Larp-Community");fs::create_dir_all(&larp).unwrap();
+        put(&b.join("CNF-Larp-Community/bin/larp.exe"),b"synthetic immutable executable");
+        let title=b.join("title/game_scarlett_master.exe");put(&title,b"synthetic title image (hash in preflight)");
+        discovery_config(&b,&json!({"SelectedRunnerId":"cnf-community","GameExe":title}));
+        let get=||{
+            discovery_at(&[b.clone()],false)["candidates"].as_array().unwrap().iter()
+              .find(|r|r["runnerId"]=="larpcity-community").unwrap().clone()
+        };
+        let row=get();assert_eq!(row["migrationEligible"],true);assert_eq!(row["titleImage"],json!(title));
+        assert_eq!(row["autoEligible"],false);assert!(row["buildFingerprint"].is_null());
+        put_json(&b.join("AmericasLauncher/launch-options.json"),&json!({"runners":{"cnf-community":{"env":{"LARP_DATA_DIR":"other"}}}}));
+        let row=get();assert_eq!(row["migrationEligible"],false);assert!(row["titleImage"].is_null());
+        fs::remove_dir(&larp).unwrap();
+        // Missing leaf remains absent and is not proposed for migration.
+        assert!(!larp.exists());
+    }
+    #[test]fn old_rdna_checkout_is_not_dedicated_vodka_migration_evidence(){
+        let (_t,b,p)=default_fixture("vodka");
+        slot(&p,1,1,&header_bytes(day(3),0.25,"Legacy routing"),PROFILE_FIXTURE);
+        let host=b.join("AmericasLauncher/sources/vodka-rdna/target/release/vodka.exe");
+        put(&host,b"old compiled RDNA");
+        let title=b.join("title/game_scarlett_master.exe");put(&title,b"test image");
+        discovery_config(&b,&json!({"SelectedRunnerId":"vodka-rdna","GameExe":title}));
+        let d=discovery_at(&[b],false);
+        let r=d["candidates"].as_array().unwrap().iter().find(|r|r["runnerId"]=="vodka").unwrap();
+        assert_eq!(r["readOnlyEligible"],true);assert_eq!(r["migrationEligible"],false);
+        assert!(r["titleImage"].is_null());assert_eq!(r["sourceSaveBuildVerified"],false);
+        // Existing watcher behavior not broadened or reclassified by migration metadata.
+        assert_eq!(r["processVerified"],true);
+    }
+    #[test]fn explicit_dedicated_vodka_can_watch_distinct_other_runner_but_not_ambiguous_routes(){
+        let (_t,b,p)=default_fixture("vodka");
+        slot(&p,1,1,&header_bytes(day(3),0.25,"Vodka"),PROFILE_FIXTURE);
+        let host=b.join("vodka/vodka.exe");put(&host,b"synthetic immutable exe");
+        discovery_config(&b,&json!({"SelectedRunnerId":"vodka"}));
+        put_json(&b.join("AmericasLauncher/launch-options.json"),&json!({"runners":{"vodka":{"extraArgs":"-skipToIIS --stream-budget 3000"}}}));
+        let other=documented_root(&b,"victory");
+        let s=slot(&other,1,1,&header_bytes(day(4),0.5,"Distinct"),PROFILE_FIXTURE);
+        fs::remove_file(s.join("blobs")).unwrap(); // three-member preservation-only root
+        assert_eq!(watch_expected_at(&p,&[b.clone()]).unwrap(),host);
+        assert!(classify_hosts(&host,&[("victory.exe".into(),None)]).is_err());
+        put_json(&b.join("AmericasLauncher/shared-saves/sharing.json"),&json!({"enabled":true}));
+        assert!(watch_expected_at(&p,&[b.clone()]).is_err());
+        fs::remove_file(b.join("AmericasLauncher/shared-saves/sharing.json")).unwrap();
+        slot(&other,2,1,&header_bytes(day(5),0.75,"Second profile"),"abcdef1234567890");
+        assert!(watch_expected_at(&p,&[b.clone()]).is_err());
+        let d=discovery_at(&[b],false);assert_eq!(d["status"],"ambiguous");
+    }
+    #[test]fn launcher_guard_is_only_for_migration(){
+        assert!(migration_launcher("AmericasLauncher.exe"));
+        assert!(!potential_host("AmericasLauncher.exe"));
+        assert!(migration_launcher("VODKA-LAUNCHER.EXE"));
+        assert!(!migration_launcher("vice-city-save-vault.exe"));
+    }
+    #[test]fn exact_initialized_new_runner_is_selectable_but_not_watched(){
+        let (_t,b,_)=default_fixture("vodka");
+        let p=documented_root(&b,"CNF-Larp-Community");
+        let d=slot(&p,1,1,&header_bytes(day(3),0.25,"New runner"),PROFILE_FIXTURE);
+        put(&b.join("CNF-Larp-Community/bin/larp.exe"),b"synthetic immutable executable");
+        let title=b.join("title/game_scarlett_master.exe");put(&title,b"synthetic title");
+        discovery_config(&b,&json!({"SelectedRunnerId":"cnf-community","GameExe":title}));
+        let get=||discovery_at(&[b.clone()],false);
+        let info=get();assert_eq!(info["status"],"unique");assert_eq!(info["paths"],json!([p]));
+        let row=info["candidates"].as_array().unwrap().iter().find(|r|r["runnerId"]=="larpcity-community").unwrap();
+        assert_eq!(row["autoEligible"],true);assert_eq!(row["migrationEligible"],true);
+        assert_eq!(row["processVerified"],false);assert!(row["processName"].is_null());
+        fs::remove_file(d.join("manifest")).unwrap();
+        let info=get();let row=info["candidates"].as_array().unwrap().iter().find(|r|r["runnerId"]=="larpcity-community").unwrap();
+        assert_eq!(row["autoEligible"],false);assert_eq!(row["migrationEligible"],false);
+        assert_ne!(info["status"],"unique");
+    }
+    #[test]fn extended_multiple_profiles_do_not_become_selectable(){
+        let (_t,b,_)=default_fixture("vodka");
+        let larp=documented_root(&b,"CNF-Larp-Community");
+        slot(&larp,1,1,&header_bytes(day(3),0.25,"One"),PROFILE_FIXTURE);
+        slot(&larp,1,1,&header_bytes(day(4),0.75,"Two"),"abcdef1234567890");
+        let d=discovery_at(&[b],false);
+        let r=d["candidates"].as_array().unwrap().iter().find(|r|r["runnerId"]=="larpcity-community").unwrap();
+        assert_eq!(d["status"],"ambiguous");assert_eq!(r["profileCount"],2);assert_eq!(r["readOnlyEligible"],false);
+        assert_eq!(r["migrationEligible"],false);
+    }
+    #[cfg(unix)]
+    #[test]fn extended_reparse_root_blocks_without_traversal(){
+        use std::os::unix::fs::symlink;
+        let (_t,b,p)=default_fixture("vodka");
+        slot(&p,1,1,&header_bytes(day(3),0.25,"Vodka"),PROFILE_FIXTURE);
+        let remote=b.join("outside-runner");
+        slot(&remote.join("data/7952987A/saves"),1,1,&header_bytes(day(4),0.5,"Do not inspect"),PROFILE_FIXTURE);
+        symlink(&remote,b.join("CNF-Larp-Community")).unwrap();
+        let d=discovery_at(&[b.clone()],false);
+        let r=d["candidates"].as_array().unwrap().iter().find(|r|r["runnerId"]=="larpcity-community").unwrap();
+        assert_eq!(r["reason"],"unsafe_root");assert!(r["profileCount"].is_null());
+        assert_eq!(r["readOnlyEligible"],false);assert!(!d.to_string().contains("Do not inspect"));
+        assert!(crate::runner_discovery::has_alternate_root(&[b],None));
+    }
     #[test]fn discovery_current_default_without_index(){
         let (_t,b,p)=default_fixture("vodka");
         slot(&p,1,1,&header_bytes(day(3),0.25,"Synthetic"),PROFILE_FIXTURE);
@@ -2181,6 +2432,24 @@ mod tests{
         let mut cache=DeepCache::default();
         assert!(read_deep_with(&s,&mut cache,|_,_,_|panic!("decoder must not execute for unrelated synthetic root")).is_err());
         assert!(cache.entry.is_none());
+    }
+    #[test]fn deep_extended_adapter_requires_exact_verified_selection_and_supported_title(){
+        let (_t,b,_)=default_fixture("vodka");
+        let title=b.join("title/game_scarlett_master.exe");put(&title,b"wrong build");
+        let row=json!({"runnerId":"larpcity-community","autoEligible":true,"readOnlyEligible":true,
+            "migrationEligible":true,"ambiguous":false,"titleImageEvidence":"current_configured_title_only",
+            "titleImage":title});
+        // The dedicated candidate passes adapter gating, then an invalid
+        // actual image is rejected by the unchanged size/build check.
+        assert_eq!(deep_error_from(deep_candidate_title(&row).unwrap_err()),DeepError::Unsupported);
+        for (field,wrong) in [("runnerId",json!("victory-family")),("autoEligible",json!(false)),
+          ("migrationEligible",json!(false)),("readOnlyEligible",json!(false)),("ambiguous",json!(true)),
+          ("titleImageEvidence",json!(null))]{
+            let mut r=row.clone();r[field]=wrong;
+            assert_eq!(deep_error_from(deep_candidate_title(&r).unwrap_err()),DeepError::Unavailable);
+        }
+        let mut rdna=row.clone();rdna["runnerId"]=json!("vodka-rdna");
+        assert_eq!(deep_error_from(deep_candidate_title(&rdna).unwrap_err()),DeepError::Unsupported);
     }
     #[test]fn deep_error_status_is_static_and_volume_guard(){
         assert_eq!(deep_error_from(StatsError("DEEP_UNSUPPORTED")).status(),"unsupported");

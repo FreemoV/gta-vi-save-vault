@@ -1433,3 +1433,60 @@ body.social-club .character-finance-record[data-evidence=mirror_conflict] small{
 body.social-club .wallet-owner.wallet-record{display:grid;grid-template-columns:37px minmax(0,1fr) minmax(0,auto);align-items:center;gap:9px}
 body.social-club .wallet-owner-avatar.portrait-image{display:block;width:37px;height:40px;aspect-ratio:auto;background-size:200% 125%;background-position-y:16%;border-radius:8px;border:1px solid #e8c1a55c;box-shadow:0 2px 6px #160e1b60}
 body.social-club .wallet-owner-avatar[data-access=false]{filter:saturate(.64) brightness(.83);opacity:.85}
+
+
+/* Runner migration, consistent with the desktop material world */
+body.social-club .migration-link{margin-top:8px;display:flex;align-items:center;gap:10px;justify-content:flex-start;background:linear-gradient(110deg,#35263f,#201b30);border:1px solid #73506c;border-radius:12px;padding:13px 15px;color:var(--vc-coral);text-align:left}
+body.social-club .migration-link span{flex:1}
+body.social-club .migration-link:hover:not(:disabled){background:linear-gradient(110deg,#47304d,#2c233d);border-color:#e89b9c}
+#migration-dialog{color:var(--vc-warm,#fff0d0);width:min(790px,calc(100vw - 28px));max-height:90dvh;padding:0;overflow:auto;background:linear-gradient(150deg,#34223d,#201b2b 59%,#1a1b29);border:1px solid #8a607d;border-radius:16px;box-shadow:0 24px 80px #080710b3}
+#migration-dialog::backdrop{background:#090712bd;backdrop-filter:blur(3px)}
+.migration-head{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;padding:26px 26px 23px;background:linear-gradient(90deg,#2c1c35 0%,#281c2de8 53%,#22203ba3 100%),url('/club-scene.webp') center 55%/cover;border-radius:15px 15px 0 0;border-bottom:1px solid #78506b}
+.migration-head h2{margin:0 0 7px;font:680 clamp(1.45rem,2.4vw,2rem)/1.13 var(--vc-display);letter-spacing:-.02em;color:#fff0d0}
+.migration-head p{margin:0;color:#e9d8e5;max-width:62ch;font-size:.93rem}
+.migration-head .icon-btn{flex:0 0 auto;background:#161522a8;color:#ffe9e0}
+.migration-body{padding:21px 26px 8px;display:grid;gap:15px}
+.migration-pair{display:grid;grid-template-columns:minmax(0,1fr) 34px minmax(0,1fr);align-items:stretch;gap:8px}
+.migration-profile{min-width:0;padding:16px;border:1px solid #72536e;border-radius:12px;background:linear-gradient(135deg,#402c47,#2b2339)}
+.migration-to{background:linear-gradient(135deg,#24434b,#262b39);border-color:#5b8587}
+.migration-profile label{display:block;color:#ffe1c9;font-weight:650;font-size:.96rem;margin:0 0 10px}
+.migration-to label{color:#b4ece3}
+.migration-profile select{width:100%;min-width:0;background:#201b2c;color:#fff0d0;border:1px solid #80617c;border-radius:8px;padding:11px 9px;font:inherit;min-height:44px;text-overflow:ellipsis}
+.migration-profile select:focus-visible{outline:2px solid #91ddd5;outline-offset:2px}
+.migration-profile select:disabled{opacity:.55}
+.migration-to select{background:#1b2932;border-color:#688e8d}
+.migration-evidence{color:#e2c1d9;font-size:.8rem;margin:10px 0 2px;font-weight:600;min-height:1.2em}
+.migration-evidence[data-ready=true]{color:#a7e8d7}
+.migration-path{font-size:.77rem;line-height:1.4;color:#dbcdda;margin:5px 0 0;overflow-wrap:anywhere;min-height:1em}
+.migration-arrow{display:grid;place-items:center;color:#ffbd9a}
+.migration-scan-row{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.migration-scan-row .text-btn{color:#a7e8d7}
+.migration-result{padding:16px 18px;border:1px solid #72536e;border-radius:11px;background:#291f35;min-width:0}
+.migration-result[data-state=compatible]{background:linear-gradient(130deg,#263f43,#282b3c);border-color:#78a7a5}
+.migration-result[data-state=blocked],.migration-result[data-state=unknown]{background:linear-gradient(130deg,#46313b,#302334);border-color:#a47770}
+.migration-result-head{display:flex;align-items:center;gap:10px}
+.migration-result-head h3{margin:0;font:650 1.14rem/1.3 var(--vc-display);color:#fff0d0}
+.migration-indicator{width:10px;height:10px;border-radius:50%;background:#c9a0d4;box-shadow:0 0 0 4px #c9a0d423;flex:0 0 auto}
+.migration-result[data-state=compatible] .migration-indicator{background:#91ddd5;box-shadow:0 0 0 4px #91ddd52b}
+.migration-result[data-state=blocked] .migration-indicator,.migration-result[data-state=unknown] .migration-indicator{background:#ffbc91;box-shadow:0 0 0 4px #ffbc9120}
+.migration-result p{font-size:.92rem;margin:10px 0 0;color:#f2dfeb;overflow-wrap:anywhere}
+.migration-result .migration-safety{font-size:.8rem;color:#deccd9;border-top:1px solid #c2a6c330;padding-top:10px;margin-top:12px}
+#migration-details{display:grid;grid-template-columns:minmax(92px,.42fr) minmax(0,1fr);gap:8px 13px;font-size:.83rem;margin:12px 0 0}
+#migration-details[hidden]{display:none}
+#migration-details dt{color:#d8b7d5}
+#migration-details dd{margin:0;color:#fff0d0;overflow-wrap:anywhere;font-weight:600}
+.migration-consent label{display:flex;align-items:flex-start;gap:10px;font-size:.88rem;color:#eee0eb;padding:11px 0}
+.migration-consent input{flex:0 0 auto;accent-color:#ffb293;width:18px;height:18px;margin:2px 0 0}
+.migration-actions{display:flex;justify-content:space-between;gap:12px;padding:16px 26px 24px}
+.migration-actions button{white-space:normal;text-align:center;min-height:44px}
+@media(max-width:600px){.migration-head{padding:18px}.migration-body{padding:15px 18px 4px}.migration-pair{grid-template-columns:1fr;gap:6px}.migration-arrow{height:20px;transform:rotate(90deg)}.migration-actions{padding:13px 18px 18px;flex-wrap:wrap}.migration-actions button{flex:1 1 43%}.migration-scan-row{flex-wrap:wrap}}
+@media(prefers-reduced-motion:no-preference){#migration-dialog[open]{animation:migration-enter 170ms cubic-bezier(.17,.8,.2,1) both}@keyframes migration-enter{from{transform:translateY(7px);opacity:.55}to{transform:translateY(0);opacity:1}}}
+
+/* The main workspace footer is sticky; the dialog owns its own flow. */
+body.social-club #migration-dialog footer.migration-actions{position:static;bottom:auto;z-index:auto;display:flex;align-items:center;justify-content:space-between;margin:0;padding:14px 26px 22px;gap:12px;min-height:0;border:0;border-radius:0 0 15px 15px;box-shadow:none;background:transparent;backdrop-filter:none;font-size:.87rem}
+#migration-dialog .migration-head{padding-top:22px;padding-bottom:19px}
+#migration-dialog .migration-body{padding-top:17px;gap:12px}
+#migration-dialog .migration-consent label{padding:7px 0}
+@media(max-width:600px){body.social-club #migration-dialog footer.migration-actions{padding:12px 18px 18px}}
+
+@media(min-height:800px){#migration-dialog{max-height:min(94dvh,880px)}}

@@ -1,0 +1,70 @@
+
+"""Synthetic runner wizard browser contract. No real saves, accounts, or cloud."""
+import json, os, subprocess, tempfile, time, threading
+from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+from pathlib import Path
+ROOT=Path(__file__).resolve().parents[1]
+A=r"C:\Demo\Vodka\data\7952987A\saves"
+B=r"C:\Demo\LarpCity\data\7952987A\saves"
+C=r"C:\Demo\VIctory\data\7952987A\saves"
+rows=[dict(path=A,runnerId="vodka",runnerName="Vodka",readOnlyEligible=True,migrationEligible=True),dict(path=B,runnerId="larpcity-community",runnerName="LarpCity Community",readOnlyEligible=True,migrationEligible=True),dict(path=C,runnerId="victory-family",runnerName="VIctory / Suspect",readOnlyEligible=True,migrationEligible=False)]
+summary=dict(hash="a"*64,files=12,bytes=351412,createdAt="2026-12-24T11:00:00Z",latestSaveAt="2026-12-24T11:00:00Z")
+state=dict(appVersion="0.8.7",config=dict(saveDir=A,vaultDir=r"C:\Demo\Vault",provider="local",watchEnabled=False,historyEnabled=False,processName="",setupComplete=True),onboarding=dict(required=False,canCancel=True,paths=[A],candidates=[],status="unique",defaultVaultDir=r"C:\Demo\Vault"),files=[],snapshots=[],warnings=[],watchSupported=False,watcher=dict(status="off"),sync=dict(state="same",local=summary,cloud=summary,canPull=True,canPush=True,candidates=[],canResolve=False,restorePending=False),auth=dict(provider="local",connected=False,configured=False))
+requests=[]
+class Handler(SimpleHTTPRequestHandler):
+    def __init__(self,*args,**kw):super().__init__(*args,directory=str(ROOT/"web"),**kw)
+    def log_message(self,*a):pass
+    def answer(self,obj,code=200):
+        b=json.dumps(obj).encode();self.send_response(code);self.send_header("Content-Type","application/json");self.send_header("Content-Length",str(len(b)));self.end_headers();self.wfile.write(b)
+    def do_GET(self):
+        if self.path.startswith('/api/'):
+            requests.append(("GET",self.path))
+            if self.path in ('/api/state-lite','/api/state'):self.answer(state)
+            elif self.path=='/api/runner-list':self.answer(dict(candidates=rows,selectedSource=A))
+            else:self.answer({},400)
+        else:super().do_GET()
+    def do_POST(self):
+        raw=json.loads(self.rfile.read(int(self.headers['Content-Length'])));requests.append(("POST",self.path,raw))
+        if self.path=='/api/runner-preflight':
+            if raw['source']==C:
+                assert raw['destination']==A
+                self.answer(dict(state='unknown',code='source_preservation_only',canTransfer=False,canBackup=True,fingerprint=None))
+                return
+            assert raw['source']==A
+            if raw['destination']==B:self.answer(dict(state='compatible',code='structural_match',canTransfer=True,canBackup=True,fingerprint="b"*64,source=summary,destination=summary,build="1.0.2.1",payloadAuthenticated=True,actualGameLoadVerified=False))
+            else:self.answer(dict(state='unknown',code='build_unverified',canTransfer=False,canBackup=True,fingerprint=None))
+        elif self.path=='/api/runner-backup':
+            if raw==dict(source=C,confirm=True):
+                self.answer(dict(id='demo-preservation',files=9,bytes=351000,preservationOnly=True,archivePath=r"C:\Demo\Vault\runner-migration\raw-victory-demo.zip",backupDir=r"C:\Demo\Vault\runner-migration"))
+            else:
+                assert raw==dict(source=A,confirm=True);self.answer(dict(id='demo-recovery',files=12,bytes=351412,backupDir=r"C:\Demo\Vault\runner-migration"))
+        elif self.path=='/api/runner-transfer':
+            assert raw==dict(source=A,destination=B,fingerprint='b'*64,confirm=True);self.answer(dict(action='copied',unchanged=False,sourceBackupId='demo-recovery',sourceArchivePath=r"C:\Demo\Vault\runner-migration\demo-recovery.zip",backupDir=r"C:\Demo\Vault\runner-migration"))
+        else:self.answer({},400)
+def main():
+    s=ThreadingHTTPServer(("127.0.0.1",0),Handler)
+    threading.Thread(target=s.serve_forever,daemon=True).start()
+    edge=Path(os.environ["ProgramFiles(x86)"])/"Microsoft/Edge/Application/msedge.exe"
+    with tempfile.TemporaryDirectory(prefix="vault-migration-ui-") as raw:
+        t=Path(raw);profile=t/'profile'
+        proc=subprocess.Popen([str(edge),"--headless=new","--remote-debugging-port=0","--disable-background-networking","--disable-sync","--no-first-run","--no-default-browser-check","--disable-component-update","--disable-extensions","--disable-features=OptimizationHints,MediaRouter,EdgeShoppingAssistant",f"--user-data-dir={profile}","about:blank"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+        try:
+            f=profile/"DevToolsActivePort"
+            for _ in range(150):
+                if f.exists():break
+                if proc.poll() is not None:raise AssertionError("headless Edge exited")
+                time.sleep(.1)
+            args=dict(port=int(f.read_text().splitlines()[0]),origin=f"http://127.0.0.1:{s.server_port}",a=A,b=B,c=C,screenshot=os.environ.get("VAULT_MIGRATION_SCREENSHOT",str(t/"migration-demo.png")))
+            result=subprocess.run(["node",str(Path(__file__).with_suffix('.mjs'))],input=json.dumps(args),encoding="utf-8",capture_output=True,timeout=80)
+            print(result.stdout.strip());print(result.stderr.strip())
+            if result.returncode:raise AssertionError("wizard UI test failed")
+            posts=[v[1] for v in requests if v[0]=="POST"]
+            assert posts==['/api/runner-preflight','/api/runner-backup','/api/runner-preflight','/api/runner-backup','/api/runner-preflight','/api/runner-transfer'],posts
+            assert not any(v[1] in ("/api/stats","/api/push","/api/pull","/api/config") for v in requests)
+            print("6 explicit mock POSTs only; no stats/cloud/config writes.")
+        finally:
+            proc.terminate()
+            try:proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:proc.kill();proc.wait()
+            s.shutdown()
+if __name__=="__main__":main()

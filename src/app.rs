@@ -155,7 +155,10 @@ fn discovery_payload(path: &Path, synthetic: bool) -> Value {
     let mut supported = false;
     if let Some(rows) = d["candidates"].as_array_mut() {
         for row in rows.iter_mut().filter(|row| row.is_object()) {
-            let yes = unique && row["autoEligible"] == true && row["processVerified"] == true;
+            let yes = row["autoEligible"] == true && row["processVerified"] == true
+                && row["path"].as_str().is_some_and(|p|stats::watch_supported(Path::new(p)));
+            // A detected alternative prevents silent prefill. An explicitly
+            // selected dedicated source may still support a verified watcher.
             row["watchSupported"] = json!(yes);
             supported |= yes;
         }
@@ -397,7 +400,11 @@ impl App {
             return self.flags(cfg, unconfigured());
         }
         let local = Path::new(&cfg.save_dir);
-        let value = if cfg.save_dir.is_empty()
+        let extended = self.native_windows && !self.synthetic && crate::runner_discovery::is_extended_path(local);
+        if extended && !crate::runner_discovery::candidate_for_path(local).is_some_and(|row|row["autoEligible"]==true) {
+            return self.flags(cfg,blocked("This runner profile is not independently verified for normal synchronization. Use the runner migration wizard to inspect and preserve the original."));
+        }
+        let mut value = if cfg.save_dir.is_empty()
             || cfg.provider == "local" && cfg.vault_dir.is_empty()
             || remote(&cfg.provider) && !self.connected(&cfg.provider)
         {
@@ -408,6 +415,7 @@ impl App {
             self.remote_status(cfg, local)
                 .unwrap_or_else(|e| blocked(&e.message))
         };
+        if extended { value["runnerImportPreflight"]=json!(true); }
         self.flags(cfg, value)
     }
     fn remote_status(&self, cfg: &Config, save: &Path) -> ApiResult {
@@ -506,7 +514,11 @@ impl App {
             // Empty ordinary targets may be imported only after a reliable
             // snapshot of all known possible hosts confirms they are idle.
             if !stats::probe_manual_closed(save).map_err(|_| ApiError::conflict(
-                "The game host or selected native profile could not be verified closed."
+                if crate::runner_discovery::is_extended_path(save) {
+                    "Close all game runners and launchers. The selected native profile must be independently verified."
+                } else {
+                    "The game host or selected native profile could not be verified closed."
+                }
             ))? {
                 return Err(ApiError::conflict("Close the game host before transferring saves."));
             }
@@ -742,6 +754,10 @@ impl App {
                 .as_ref()
                 .is_some_and(|p| same_path(&cfg.vault_dir, &p.to_string_lossy()));
         cfg = cfg.validate()?;
+        if complete && self.native_windows && !self.synthetic && crate::runner_discovery::is_extended_path(Path::new(&cfg.save_dir))
+            && !crate::runner_discovery::candidate_for_path(Path::new(&cfg.save_dir)).is_some_and(|r|r["autoEligible"]==true) {
+            return Err(ApiError::bad("This runner is detected but not independently verified for normal synchronization. Use the migration wizard to inspect or preserve saves."));
+        }
         // A missing final saves directory is allowed only as a verified
         // first-run restore target. Staging never creates any directories.
         // On Finish, discovery and the closed-game probe run again.
@@ -1005,6 +1021,100 @@ impl App {
         }
         Ok(self.flags(&s.cfg, result))
     }
+
+    // Runner migration is a separately requested local operation. The client
+    // selects discovered paths; it cannot supply runner/build evidence.
+    fn migration_allowed(&self, s: &State, mutation: bool) -> Result<(), ApiError> {
+        // Explicit read-only diagnostics can use an isolated native config.
+        // Real copy/recovery operations require the standard installation.
+        if self.synthetic || !self.native_windows || (mutation && !self.default_config) {
+            return Err(ApiError::bad("Runner migration requires the standard native Windows application."));
+        }
+        if !s.cfg.setup_complete {
+            return Err(ApiError::bad("Finish initial setup before moving progress."));
+        }
+        Ok(())
+    }
+    fn migration_endpoint(&self, raw: &str, transfer: bool) -> Result<crate::runner_transfer::RunnerEndpoint, ApiError> {
+        let path = config::clean_path(raw, true)?;
+        let save = PathBuf::from(path);
+        let row = crate::runner_discovery::candidate_for_path(&save)
+            .ok_or_else(|| ApiError::conflict("This runner profile is no longer detected. Search again."))?;
+        let runner = row["runnerId"].as_str().filter(|s| !s.is_empty())
+            .ok_or_else(|| ApiError::bad("The runner identity is not verified."))?;
+        if transfer && row["migrationEligible"] != true {
+            return Err(ApiError::conflict("This runner is detected but not verified for direct migration. Keep a backup of the original profile."));
+        }
+        // Do not turn a candidate-only source into verified build evidence.
+        // The transfer engine independently checks actual local title bytes.
+        let title_image = if row["migrationEligible"] == true {
+            row["titleImage"].as_str().filter(|p| !p.is_empty()).map(PathBuf::from)
+        } else { None };
+        Ok(crate::runner_transfer::RunnerEndpoint {
+            runner_id: runner.to_owned(),
+            save_root: save,
+            title_image,
+        })
+    }
+    fn migration_idle(path: &Path) -> vault_core::VaultResult<()> {
+        match stats::probe_migration_closed(path) {
+            Ok(true) => Ok(()),
+            _ => Err(vault_core::VaultError("Close all game runners before proceeding; an idle native profile could not be verified.".into())),
+        }
+    }
+    fn migration_safety_dir(&self) -> Result<PathBuf,ApiError> {
+        let base=self.path.parent().ok_or_else(|| ApiError::bad("Missing local backup location."))?;
+        Ok(base.join("runner-migration"))
+    }
+    fn migration(&self, s: &mut State, name: &str, body: Value) -> ApiResult {
+        self.migration_allowed(s,name!="runner-preflight")?;
+        if name=="runner-backup" {
+            keys(&body,&["source","confirm"])?;
+            if !yes(&body,"confirm")? { return Err(ApiError::bad("Confirm creating the local recovery copy.")); }
+            let source=self.migration_endpoint(text(&body,"source")?,false)?;
+            Self::migration_idle(&source.save_root).map_err(bad)?;
+            let safety=self.migration_safety_dir()?;
+            let mut guard=|| Self::migration_idle(&source.save_root);
+            let mut result=crate::runner_transfer::backup_source(&source,&safety,&mut guard).map_err(bad)?;
+            result["backupDir"]=json!(safety.to_string_lossy());
+            return Ok(result);
+        }
+        let apply=name=="runner-transfer";
+        if apply {
+            keys(&body,&["source","destination","fingerprint","confirm"])?;
+            if !yes(&body,"confirm")? { return Err(ApiError::bad("Confirm copying progress into the selected destination.")); }
+            if s.cfg.pending() { return Err(ApiError::conflict("Resolve the pending synchronization review before moving progress.")); }
+        } else { keys(&body,&["source","destination"])?; }
+        let source=self.migration_endpoint(text(&body,"source")?,apply)?;
+        let destination=self.migration_endpoint(text(&body,"destination")?,apply)?;
+        if same_path(&source.save_root.to_string_lossy(),&destination.save_root.to_string_lossy()) {
+            return Err(ApiError::bad("Choose two different save profiles."));
+        }
+        if !apply {
+            return crate::runner_transfer::preflight(&source,&destination).map_err(bad);
+        }
+        let expected=text(&body,"fingerprint")?;
+        if !hash(expected) { return Err(ApiError::bad("Run compatibility check again before copying.")); }
+        let safety=self.migration_safety_dir()?;
+        Self::migration_idle(&source.save_root).map_err(bad)?;
+        Self::migration_idle(&destination.save_root).map_err(bad)?;
+        let mut guard=|| {
+            match stats::probe_migration_processes_closed() {
+                Ok(true) => Ok(()),
+                _ => Err(vault_core::VaultError("Close all game runners and launchers before proceeding.".into())),
+            }
+        };
+        guard().map_err(bad)?;
+        self.invalidate_stats(s);
+        let mut result=crate::runner_transfer::transfer(&source,&destination,&safety,expected,true,&mut guard).map_err(bad)?;
+        // Do not change cloud credentials, provider, selected current profile,
+        // or auto-watch mode as a side effect of copying a local save.
+        s.reset();
+        self.wake_watcher();
+        result["backupDir"]=json!(safety.to_string_lossy());
+        Ok(result)
+    }
+
     fn statistics_with(
         &self,
         load_deep: impl FnOnce(&Path, &mut stats::DeepCache) -> Result<Value, stats::DeepError>,
@@ -1280,6 +1390,11 @@ impl Backend for App {
                 Ok(view)
             }
             "auth-status" => Ok(self.auth(&s.cfg.provider)),
+            "runner-list" => {
+                self.migration_allowed(&s,false)?;
+                let rows=crate::runner_discovery::candidates();
+                Ok(json!({"candidates":rows,"selectedSource":s.cfg.save_dir}))
+            },
 
             "gallery" => {
                 if s.cfg.save_dir.is_empty() || self.synthetic {
@@ -1317,6 +1432,7 @@ impl Backend for App {
         self.require_open()?;
         match name {
             "config" => self.update(&mut s, body),
+            "runner-preflight" | "runner-transfer" | "runner-backup" => self.migration(&mut s,name,body),
             "setup-cancel" => self.cancel_setup(&mut s, body),
             "backup" | "restore" | "import" | "push" | "pull" | "resolve" | "export-config"
             | "photo-config"
@@ -1544,6 +1660,19 @@ mod tests {
             app.post("config", payload(false)).unwrap();
         }
         app.post("config", payload(watch)).unwrap()
+    }
+    #[test]
+    fn migration_endpoints_cannot_inspect_native_or_mutate_in_synthetic_session() {
+        let (dir,app,save,cloud)=fixture();
+        configure(&app,&save,&cloud,false);
+        let before=fs::read(save.join("slot.sav")).unwrap();
+        assert!(app.get("runner-list").is_err());
+        assert!(app.post("runner-preflight",json!({"source":save,"destination":cloud})).is_err());
+        assert!(app.post("runner-transfer",json!({"source":save,"destination":cloud,"fingerprint":"a".repeat(64),"confirm":true})).is_err());
+        assert!(app.post("runner-backup",json!({"source":save,"confirm":true})).is_err());
+        assert_eq!(fs::read(save.join("slot.sav")).unwrap(),before);
+        assert!(fs::read_dir(&cloud).unwrap().next().is_none());
+        assert!(!dir.path().join("runner-migration").exists());
     }
     #[test]
     fn wizard_stages_without_disk_mutation_then_finishes_local_default_and_cancels_rerun() {

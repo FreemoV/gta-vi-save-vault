@@ -80,6 +80,14 @@ fn shape(s:&str)->Option<Family> {
     else if p.len()==5 && any_hex(p[0],16) && guid(p[1]) && group(p[2]) && version(p[3]) && leaf(p[4]) {Some(Family::Native)} else {None}
 }
 pub(crate) fn validate_set<'a>(names:impl IntoIterator<Item=&'a str>)->VaultResult<Option<Family>> {
+    validate_layout(names,false)
+}
+// Preservation-only native variant. This is intentionally NOT accepted by
+// standard sync/restore archives or by the four-file migration validator.
+pub(crate) fn validate_three_set<'a>(names:impl IntoIterator<Item=&'a str>)->VaultResult<Option<Family>>{
+    validate_layout(names,true)
+}
+fn validate_layout<'a>(names:impl IntoIterator<Item=&'a str>,three:bool)->VaultResult<Option<Family>> {
     let mut folded=BTreeSet::new(); let mut family=None;
     let mut containers:BTreeMap<String,BTreeSet<String>>=BTreeMap::new(); let mut prefixes=BTreeMap::new();
     for name in names {
@@ -93,7 +101,11 @@ pub(crate) fn validate_set<'a>(names:impl IntoIterator<Item=&'a str>)->VaultResu
             containers.entry(bits[..4].join("/")).or_default().insert(bits[4].to_string());
         }
     }
-    if containers.values().any(|set|set.len()!=4 || !["0","1","blobs","manifest"].iter().all(|x|set.contains(*x))) {return fail("Incomplete save container: expected 0, 1, blobs and manifest together.")}
+    if three {
+        if family!=Some(Family::Native)||containers.values().any(|set|set.len()!=3||!["0","1","manifest"].iter().all(|x|set.contains(*x))){
+            return fail("Preservation requires exact 0, 1 and manifest containers without blobs.")
+        }
+    }else if containers.values().any(|set|set.len()!=4 || !["0","1","blobs","manifest"].iter().all(|x|set.contains(*x))) {return fail("Incomplete save container: expected 0, 1, blobs and manifest together.")}
     Ok(family)
 }
 
@@ -177,6 +189,11 @@ fn path_stamp(path:&Path,limit:u64,directory:bool)->VaultResult<Stamp> {
     if directory{ensure_dir(path,false)?}else{ensure_dir(path.parent().ok_or_else(||VaultError(FOCUS.into()))?,false)?}
     file_stamp(&open_options(path,false,false,directory)?,limit,directory)
 }
+pub(crate) fn directory_identity(path:&Path)->VaultResult<String>{
+    ensure_dir(path,false)?;
+    let st=path_stamp(path,u64::MAX,true)?;
+    Ok(format!("{:016x}:{:016x}",st.id.0,st.id.1))
+}
 fn equivalent_paths(a:&Path,b:&Path)->bool {
     if cfg!(windows){a.to_string_lossy().to_lowercase()==b.to_string_lossy().to_lowercase()}else{a==b}
 }
@@ -229,11 +246,17 @@ fn inside(root:&Path,prefix:&str,depth:usize,seen:&mut usize,total:&mut u64,out:
     Ok(())
 }
 pub(crate) fn scan(root:&Path)->VaultResult<BTreeMap<String,Stamp>> {
+    scan_layout(root,false)
+}
+pub(crate) fn scan_three(root:&Path)->VaultResult<BTreeMap<String,Stamp>>{
+    scan_layout(root,true)
+}
+fn scan_layout(root:&Path,three:bool)->VaultResult<BTreeMap<String,Stamp>> {
     let(mut seen,mut total)=(0,0);let mut out=BTreeMap::new();let rows=entries(root,&mut seen)?;let native=rows.iter().any(|(n,_)|any_hex(n,16));
     for (name,m) in rows{if native{if matches!(name.as_str(),"desktop.ini"|".DS_Store"|"Thumbs.db"){continue}
         if !any_hex(&name,16)|| !m.is_dir()||special(&m){return fail("Unexpected entry in game save root. Select only the saves directory.")};inside(root,&name,1,&mut seen,&mut total,&mut out)?}
         else if generic(&name){add_scan(root,name,&mut out,&mut total)?}}
-    validate_set(out.keys().map(String::as_str))?;Ok(out)
+    if three{validate_three_set(out.keys().map(String::as_str))?;}else{validate_set(out.keys().map(String::as_str))?;}Ok(out)
 }
 pub fn preview(save:&Path)->VaultResult<Value>{let root=local_path(save)?;scope(&root,"save")?;Ok(Value::Array(scan(&root)?.into_iter().map(|(name,s)|json!({"name":name,"bytes":s.size,"modifiedAt":utc_time(s.modified)})).collect()))}
 
@@ -262,6 +285,13 @@ pub(crate) fn local_manifest(root:&Path)->VaultResult<Vec<Row>> {
     if before.is_empty(){if fs::read_dir(root)?.next().is_some(){return fail("No supported saves in a nonempty folder. Select a matching save root or a truly empty folder.")};return Ok(vec![])}
     let mut rows=Vec::new();for(name,st)in &before{rows.push(Row{name:name.clone(),bytes:st.size,modified_at:utc_time(st.modified),sha256:digest(&root.join(name),MAX_FILE,Some(st))?})}
     verify_source(root,&before,&rows)?;Ok(rows)
+}
+pub(crate) fn local_manifest_three(root:&Path)->VaultResult<Vec<Row>>{
+    let before=scan_three(root)?;
+    let rows=rows_from_scan(root,&before)?;
+    for r in &rows{if digest(&root.join(&r.name),MAX_FILE,before.get(&r.name))?!=r.sha256{return fail(BUSY)}}
+    if scan_three(root)?!=before{return fail(BUSY)}
+    Ok(rows)
 }
 fn verify_source(root:&Path,before:&BTreeMap<String,Stamp>,rows:&[Row])->VaultResult<()> {for r in rows{if digest(&root.join(&r.name),MAX_FILE,before.get(&r.name))?!=r.sha256{return fail(BUSY)}}if scan(root)?!=*before{return fail(BUSY)}Ok(())}
 
@@ -329,8 +359,8 @@ pub(crate) fn built_archive(root:&Path,directory:&Path,kind:&str,before:Option<&
     tmp.as_file_mut().sync_all()?;archive(tmp.path(),Some(&m.id),true,None)?;verify_source(root,before,&m.files)?;Ok((tmp,m))
 }
 fn candidates(dir:&Path)->VaultResult<Vec<String>>{let mut seen=0;let mut ids=vec![];for(n,_)in entries(dir,&mut seen)?{if let Some(id)=n.strip_suffix(".zip"){if valid_id(id){ids.push(id.to_string())}}};ids.sort_by(|a,b|b.cmp(a));Ok(ids)}
-fn publish_tmp(tmp:NamedTempFile,dest:&Path,overwrite:bool)->VaultResult<()> {let p=tmp.into_temp_path();if overwrite{replace(&p,dest)?}else{no_replace(&p,dest)?};Ok(())}
-fn backup_locked(root:&Path,dir:&Path,kind:&str,before:Option<&BTreeMap<String,Stamp>>)->VaultResult<(Manifest,bool)>{
+pub(crate) fn publish_tmp(tmp:NamedTempFile,dest:&Path,overwrite:bool)->VaultResult<()> {let p=tmp.into_temp_path();if overwrite{replace(&p,dest)?}else{no_replace(&p,dest)?};Ok(())}
+pub(crate) fn backup_locked(root:&Path,dir:&Path,kind:&str,before:Option<&BTreeMap<String,Stamp>>)->VaultResult<(Manifest,bool)>{
     let (tmp,m)=built_archive(root,dir,kind,before)?;
     if kind!="pre-restore"{for id in candidates(dir)?{let path=dir.join(format!("{id}.zip"));if let Ok(old)=archive(&path,Some(&id),false,None){if old.kind=="pre-restore"{continue};if contents(&old.files)==contents(&m.files){if archive(&path,Some(&id),true,None).is_ok(){return Ok((old,true))}else{continue}}break}}}
     publish_tmp(tmp,&dir.join(format!("{}.zip",m.id)),false)?;durable_dir(dir)?;Ok((m,false))
@@ -391,12 +421,25 @@ pub(crate) fn validate_pull_status(root:&Path,status:&mut Value,cloud:Option<&Ma
     }
 }
 pub(crate) fn restore_archive(root:&Path,safety:&Path,archive_path:&Path,ident:Option<&str>,expected:Option<&SyncExpectation>,mut before_install:Option<&mut dyn FnMut()->VaultResult<()>>)->VaultResult<Value>{
+    let extended=crate::runner_discovery::is_extended_path(root);
+    let mut wrapped=|first:bool|{
+        if extended && !matches!(crate::stats::probe_migration_processes_closed(),Ok(true)){
+            return fail("Close all game runners and launchers before restoring to this runner.")
+        }
+        if first{if let Some(ref mut cb)=before_install{return cb()}} Ok(())
+    };
+    restore_archive_guard_each(root,safety,archive_path,ident,expected,extended,&mut wrapped)
+}
+// Existing callers use only the first callback. Migration additionally checks
+// closed-game state before each mutation and verifies it after copying, so a
+// restarted host triggers the same rollback/recovery path.
+pub(crate) fn restore_archive_guard_each(root:&Path,safety:&Path,archive_path:&Path,ident:Option<&str>,expected:Option<&SyncExpectation>,verify_extended:bool,guard:&mut dyn FnMut(bool)->VaultResult<()>)->VaultResult<Value>{
     ensure_dir(root,false)?;let parent=root.parent().ok_or_else(||VaultError(FOCUS.into()))?;let work=Builder::new().prefix(".vicevault-restore-").tempdir_in(parent)?;let new=work.path().join("new");let old=work.path().join("old");ensure_dir(&new,true)?;ensure_dir(&old,true)?;
     let m=archive(archive_path,ident,true,Some(&new))?;check_restore_family(crate::stats::watch_source_path(root),&m.files)?;let cur=scan(root)?;let local=if expected.is_some(){local_manifest(root)?}else{rows_from_scan(root,&cur)?};
     if let Some(e)=expected{if optional_hash(&local)!=e.local_hash||Some(content_hash(&m.files))!=e.cloud_hash{return fail("Local or cloud progress changed since preview. Refresh and confirm again.")}}
     if local.is_empty(){empty_restore_root(root)?;}
     else{if let Some(reason)=layout_conflict(&local,&m.files)?{return fail(reason)}if newer_local(&local,&m.files)?{return fail("Destination has a newer container version. Use a truly empty folder; extra versions are never removed.")}}
-    let lookup:BTreeMap<_,_>=cur.keys().map(|n|(n.to_lowercase(),n.clone())).collect();let mut dirs=BTreeMap::new();
+    let extended_endpoint=if verify_extended{Some(crate::runner_transfer::verify_extended_restore_staged(root,&new,&m.files,&local)?)}else{None}; let lookup:BTreeMap<_,_>=cur.keys().map(|n|(n.to_lowercase(),n.clone())).collect();let mut dirs=BTreeMap::new();
     for n in cur.keys(){let p:Vec<_>=n.split('/').collect();for i in 1..p.len(){let prefix=p[..i].join("/");dirs.insert(prefix.to_lowercase(),prefix);}}
     let local_by_name:BTreeMap<_,_>=local.iter().map(|r|(r.name.as_str(),r)).collect();let mut todo=vec![];
     for(i,row)in m.files.iter().enumerate(){let mut name=lookup.get(&row.name.to_lowercase()).cloned().unwrap_or_else(||row.name.clone());
@@ -407,11 +450,11 @@ pub(crate) fn restore_archive(root:&Path,safety:&Path,archive_path:&Path,ident:O
     let mut rollback_id=None;let mut safe_rows=BTreeMap::new();if !cur.is_empty(){ensure_dir(safety,true)?;distinct(root,safety)?;let(safe,_)=backup_locked(root,safety,"pre-restore",Some(&cur))?;
         rollback_id=Some(safe.id.clone());for r in safe.files{safe_rows.insert(r.name.clone(),r.sha256);}}
     let mut done:Vec<Done>=vec![];let mut made=vec![];
-    let result=(||->VaultResult<()>{if let Some(ref mut cb)=before_install{cb()?};for(i,row,name,existed)in todo{let dest=root.join(&name);dir_track(dest.parent().ok_or_else(||VaultError("Invalid destination.".into()))?,true,Some(&mut made))?;let prior=old.join(i.to_string());
+    let result=(||->VaultResult<()>{guard(true)?;if let Some(ref endpoint)=extended_endpoint{crate::runner_transfer::recheck_authenticated_title(endpoint)?;}for(i,row,name,existed)in todo{guard(false)?;if digest(&new.join(i.to_string()),row.bytes,None)?!=row.sha256{return fail("Staged archive member changed before installation.")} let dest=root.join(&name);dir_track(dest.parent().ok_or_else(||VaultError("Invalid destination.".into()))?,true,Some(&mut made))?;let prior=old.join(i.to_string());
         if existed{let expected=safe_rows.get(&name).ok_or_else(||VaultError(BUSY.into()))?;if digest(&dest,MAX_FILE,cur.get(&name))?!=*expected{return fail(BUSY)};no_replace(&dest,&prior)?;}
         done.push(Done{dest:dest.clone(),saved:if existed{Some(prior.clone())}else{None},sha:row.sha256.clone(),wrote:false});
-        if existed&&digest(&prior,MAX_FILE,None)?!=safe_rows[&name]{return fail(BUSY)};no_replace(&new.join(i.to_string()),&dest)?;done.last_mut().expect("just pushed").wrote=true;
-    }for d in &done{if digest(&d.dest,MAX_FILE,None)?!=d.sha{return fail("The destination changed during restore.")};durable_dir(d.dest.parent().expect("file parent"))?}Ok(())})();
+        if existed&&digest(&prior,MAX_FILE,None)?!=safe_rows[&name]{return fail(BUSY)};guard(false)?;no_replace(&new.join(i.to_string()),&dest)?;done.last_mut().expect("just pushed").wrote=true;
+    }guard(false)?;for d in &done{if digest(&d.dest,MAX_FILE,None)?!=d.sha{return fail("The destination changed during restore.")};durable_dir(d.dest.parent().expect("file parent"))?}Ok(())})();
     if let Err(e)=result{let mut failures=false;for d in done.iter().rev(){let repaired=(||->VaultResult<()>{ensure_dir(d.dest.parent().expect("file parent"),false)?;
         if d.wrote&&fs::symlink_metadata(&d.dest).is_ok(){if digest(&d.dest,MAX_FILE,None)?!=d.sha{return fail("A restored file was subsequently changed externally.")};no_replace(&d.dest,&work.path().join(format!("rolled-back-{}",Uuid::new_v4())))?;}
         if let Some(saved)=&d.saved{if fs::symlink_metadata(saved).is_ok(){no_replace(saved,&d.dest)?}}
