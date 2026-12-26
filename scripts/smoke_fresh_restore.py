@@ -241,6 +241,13 @@ if __name__=="__main__":
     try:
         roundtrip(exe)
         restore_pending(exe)
+        with tempfile.TemporaryDirectory(prefix="vault-converter-smoke-") as raw:
+            root=Path(raw)
+            with Session(exe,root/"options.json") as session:
+                session.api("/api/runner-convert",{"path":str(root/"missing.zip"),"target":"four","confirm":True},reject=True)
+                ck("native-only converter rejects synthetic mode",True)
+                session.api("/api/runner-publish",{"id":"invalid","confirm":True},reject=True)
+                ck("native-only publish rejects synthetic mode",True)
         print(json.dumps({"checks_passed":len(CHECKS),"checks":dict(Counter(CHECKS)),"sha256":digest(exe)}))
     except BaseException as ex:
         # Keep output free of private session links, local paths and raw response bodies.

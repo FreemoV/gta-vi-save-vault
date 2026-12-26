@@ -128,6 +128,37 @@ impl<T:Transport> CloudSync<T>{
         if let Some((root,expected))=before{local_unchanged(root,expected)?;}
         check_remote(&mut self.transport,remaining)?;guard()?;self.transport.retire(&old.meta)
     }
+    /// Publish an immutable converted archive without relying on the old
+    /// runner. This operation creates the initial current version only;
+    /// a conflicting existing cloud object is never retired or overwritten.
+    pub(crate) fn publish_normalized_guarded(&mut self,source:&Path,guard:&mut dyn FnMut()->VaultResult<()>)->VaultResult<Value>{
+        let work=self.temp()?;let staged=work.path().join("normalized.zip");
+        let (mut original,stamp)=v::open_regular(source,MAX_ARCHIVE,None)?;
+        let mut dest=OpenOptions::new().write(true).create_new(true).open(&staged)?;
+        v::stream(&mut original,Some(&mut dest),MAX_ARCHIVE)?;
+        v::finish_regular(source,&original,&stamp,MAX_ARCHIVE)?;dest.sync_all()?;drop(dest);
+        let m=crate::runner_transfer::validate_normalized_zip(&staged)?;
+        let dig=file_digests(&staged)?;
+        let previous=list_checked(&mut self.transport)?;
+        if !previous.is_empty(){
+            if previous.len()==1{
+                let old=download_checked(&mut self.transport,work.path(),&previous[0])?;
+                check_remote(&mut self.transport,&previous)?;
+                if old.manifest.kind=="runner-normalized"&&old.sha==dig.sha{
+                    return Ok(json!({"action":"unchanged","cloud":v::summary(&old.manifest.files,Some(&old.manifest.created_at)),
+                        "cloudRevision":old.revision(),"sourceRunnerRequired":false}))
+                }
+            }
+            return v::fail("A different cloud archive already exists. Nothing was replaced. Keep both versions and use explicit synchronization after restoring to a compatible target.")
+        }
+        let fresh=self.create_verified(work.path(),&staged,&previous,guard)?;
+        check_remote(&mut self.transport,&[fresh.meta.clone()])?;
+        if fresh.manifest.kind!="runner-normalized"||fresh.sha!=dig.sha||fresh.manifest.files!=m.files{
+            return v::fail("Uploaded archive changed. Keep the original converted ZIP; no cloud object was retired.")
+        }
+        Ok(json!({"action":"pushed-archive","cloud":v::summary(&fresh.manifest.files,Some(&fresh.manifest.created_at)),
+            "cloudRevision":fresh.revision(),"sourceRunnerRequired":false}))
+    }
     pub fn push(&mut self,save:&Path,e:&SyncExpectation,b:&SyncBaseline,confirm:bool)->VaultResult<Value>{self.push_guarded(save,e,b,confirm,&mut ||Ok(()))}
     // Re-observe the game host immediately before provider mutations. A guard
     // failure after create retains both confirmed objects for explicit review.
@@ -177,6 +208,23 @@ mod tests{
     }
     struct Fixture{_work:tempfile::TempDir,save:PathBuf,safety:PathBuf,sync:CloudSync<Fake>}
     impl Fixture{fn new()->Self{let work=tempfile::tempdir().unwrap();let save=work.path().join("save-area");let safety=work.path().join("safe-area");fs::create_dir(&save).unwrap();let fake=Fake{key:format!("offline-fake-{}",Uuid::new_v4().simple()),..Fake::default()};Self{_work:work,save,safety,sync:CloudSync::from_transport(fake)}}fn put(&self,data:&[u8]){fs::write(self.save.join("slot.sav"),data).unwrap()}fn push(&mut self,b:&SyncBaseline,confirm:bool)->VaultResult<Value>{let s=self.sync.status(&self.save);self.sync.push(&self.save,&observed(&s),b,confirm)}}
+    #[test]fn normalized_archive_provider_publish_without_old_runner_never_retires_cloud(){
+        let mut f=Fixture::new();let d=tempfile::tempdir().unwrap();
+        let source=crate::runner_transfer::tests::make_normalized_fixture(d.path(),8);
+        let before=v::digest(&source,v::MAX_ARCHIVE,None).unwrap();
+        let result=f.sync.publish_normalized_guarded(&source,&mut ||Ok(())).unwrap();
+        assert_eq!(result["action"],"pushed-archive");assert_eq!(result["sourceRunnerRequired"],false);
+        assert_eq!(f.sync.transport.creates,1);assert_eq!(f.sync.transport.deletes,0);
+        let same=f.sync.publish_normalized_guarded(&source,&mut ||Ok(())).unwrap();
+        assert_eq!(same["action"],"unchanged");assert_eq!(f.sync.transport.creates,1);
+        let different=crate::runner_transfer::tests::make_normalized_fixture(d.path(),9);
+        assert!(f.sync.publish_normalized_guarded(&different,&mut ||Ok(())).is_err());
+        assert_eq!(f.sync.transport.creates,1);assert_eq!(f.sync.transport.deletes,0);
+        assert_eq!(v::digest(&source,v::MAX_ARCHIVE,None).unwrap(),before);
+        let remote=list_checked(&mut f.sync.transport).unwrap();assert_eq!(remote.len(),1);
+        let downloaded=download_checked(&mut f.sync.transport,d.path(),&remote[0]).unwrap();
+        assert_eq!(downloaded.sha,before);assert_eq!(downloaded.manifest.kind,"runner-normalized");
+    }
     fn observed(s:&Value)->SyncExpectation{SyncExpectation{local_hash:s["local"]["hash"].as_str().map(String::from),cloud_hash:s["cloud"]["hash"].as_str().map(String::from),cloud_revision:s["cloudRevision"].as_str().map(String::from)}}
     fn baseline(s:&Value)->SyncBaseline{SyncBaseline{hash:s["cloud"]["hash"].as_str().map(String::from),revision:s["cloudRevision"].as_str().map(String::from)}}
 

@@ -14,7 +14,76 @@ const TITLE_ID: &str = "7952987A";
 const LARP_ROOT: &str = "CNF-Larp-Community";
 const RDNA_ROOT: &str = "app.vglalala.vodka-rdna";
 const VICTORY_ROOT: &str = "victory";
+const CONTINUED_ROOT: &str = "vodka-continued";
+const CONTINUED_EXE: &str = "vodka-continued.exe";
+const CONTINUED_LAUNCHER: &str = "vodka-continued-launcher.exe";
+const VODKA_ROAMING_ROOT: &str = "app.skuza.vodka";
+const KOVAK_ROOT: &str = "app.kovak";
 
+// Facts from the published AmericasLauncher RunnerSaveSources and service
+// definitions, XSEmu's Paths + catalog + RunnerDetect, and the explicitly
+// reported paths in the two independent public save-manager catalogs.
+// No installation is inferred from a folder name. Reported-only roots get
+// structural inspection/preservation, not an authorized destination.
+#[derive(Clone,Copy)]
+struct CatalogRoot { path:&'static str, id:&'static str, name:&'static str, family:&'static str, evidence:&'static str }
+const LOCAL_CATALOG:&[CatalogRoot]=&[
+    CatalogRoot{path:"darner",id:"darner-family",name:"Darner",family:"victory",evidence:"launcher_default"},
+    CatalogRoot{path:"VIctoryBogdy",id:"victory-bogdy",name:"VIctory Bogdy",family:"victory",evidence:"launcher_default"},
+    CatalogRoot{path:"larp-more-better",id:"lmb",name:"Larp More Better (LMB)",family:"larp",evidence:"launcher_default"},
+    CatalogRoot{path:"revictory",id:"revictory",name:"ReVIctory",family:"victory",evidence:"launcher_default"},
+    CatalogRoot{path:"CNF-Larp",id:"cnf-original",name:"Original CNF",family:"larp",evidence:"launcher_default"},
+    CatalogRoot{path:"CNF-Larp-AMD",id:"cnf-amd",name:"CNF-Larp AMD",family:"larp",evidence:"launcher_default"},
+    CatalogRoot{path:"gimzzylarp",id:"gimzzy-americas",name:"GIMZZY (Americas)",family:"larp",evidence:"launcher_default"},
+    CatalogRoot{path:"minixs",id:"minixs",name:"MiniXS",family:"victory",evidence:"launcher_default"},
+    CatalogRoot{path:"tequila/runner",id:"tequila-americas",name:"TEQUILA (runner data)",family:"larp",evidence:"launcher_default"},
+    CatalogRoot{path:"coroq",id:"coroq",name:"Coroq",family:"larp",evidence:"launcher_default"},
+    CatalogRoot{path:"jaxe",id:"jaxe",name:"JAXE",family:"larp",evidence:"launcher_default"},
+    CatalogRoot{path:"clancy",id:"clancy",name:"Clancy (reported root)",family:"larp",evidence:"reported_catalog"},
+    CatalogRoot{path:"JustCity",id:"justcity",name:"JustCity",family:"victory",evidence:"reported_catalog"},
+    CatalogRoot{path:"Leila",id:"leila",name:"Leila",family:"victory",evidence:"reported_catalog"},
+    CatalogRoot{path:"kestrel-next",id:"kestrel-next",name:"Kestrel Next",family:"victory",evidence:"reported_catalog"},
+    CatalogRoot{path:"Leonida/d3d12",id:"mandy",name:"Mandy / Leonida",family:"victory",evidence:"reported_catalog"},
+    CatalogRoot{path:"VictoryX/game",id:"revive",name:"ReVive / VictoryX",family:"victory",evidence:"reported_catalog"},
+    CatalogRoot{path:"Kelvaroq",id:"kelvaroq",name:"Kelvaroq",family:"larp",evidence:"reported_catalog"},
+    CatalogRoot{path:"DarlingLucia",id:"darlinglucia",name:"DarlingLucia (reported root)",family:"unknown",evidence:"reported_catalog"},
+    CatalogRoot{path:"palmline",id:"palmline",name:"Palmline (reported root)",family:"larp",evidence:"reported_catalog"},
+    CatalogRoot{path:"tequila",id:"tequila-default",name:"TEQUILA (reported root)",family:"larp",evidence:"reported_catalog"},
+    CatalogRoot{path:"vice-tay",id:"vice-tay",name:"Vice-Tay (reported root)",family:"unknown",evidence:"reported_catalog"},
+    CatalogRoot{path:"VILauncher",id:"vil-launcher",name:"VILauncher (reported root)",family:"unknown",evidence:"reported_catalog"},
+    CatalogRoot{path:"XSEmu/runners/larp",id:"xsemu-larp",name:"XSEmu · larp",family:"larp",evidence:"launcher_default"},
+    CatalogRoot{path:"XSEmu/runners/larp-gimzzy",id:"xsemu-larp-gimzzy",name:"XSEmu · GIMZZY",family:"larp",evidence:"launcher_default"},
+    CatalogRoot{path:"XSEmu/runners/larp-community",id:"xsemu-larp-community",name:"XSEmu · Larp Community",family:"larp",evidence:"launcher_default"},
+    CatalogRoot{path:"XSEmu/runners/larp-community-amd",id:"xsemu-larp-community-amd",name:"XSEmu · Larp Community AMD",family:"larp",evidence:"launcher_default"},
+    CatalogRoot{path:"XSEmu/runners/larp-amd",id:"xsemu-larp-amd",name:"XSEmu · Larp AMD",family:"larp",evidence:"launcher_default"},
+    CatalogRoot{path:"XSEmu/runners/clancy",id:"xsemu-clancy",name:"XSEmu · Clancy",family:"larp",evidence:"launcher_default"},
+    CatalogRoot{path:"XSEmu/runners/vodka",id:"xsemu-vodka",name:"XSEmu · VODKA",family:"vodka",evidence:"launcher_default"},
+    CatalogRoot{path:"XSEmu/runners/vodka-rdna",id:"xsemu-vodka-rdna",name:"XSEmu · Vodka RDNA",family:"vodka",evidence:"launcher_default"},
+    CatalogRoot{path:"XSEmu/runners/vodka-continued",id:"xsemu-vodka-continued",name:"XSEmu · Vodka Continued",family:"vodka",evidence:"launcher_default"},
+    CatalogRoot{path:"XSEmu/runners/jaxe",id:"xsemu-jaxe",name:"XSEmu · JAXE",family:"larp",evidence:"launcher_default"},
+    CatalogRoot{path:"XSEmu/runners/larp-more-better",id:"xsemu-larp-more-better",name:"XSEmu · LMB",family:"larp",evidence:"launcher_default"},
+    CatalogRoot{path:"XSEmu/runners/sandbar",id:"xsemu-sandbar",name:"XSEmu · VIctory SandBar",family:"victory",evidence:"launcher_default"},
+    CatalogRoot{path:"XSEmu/runners/darner",id:"xsemu-darner",name:"XSEmu · Darner",family:"victory",evidence:"launcher_default"},
+    CatalogRoot{path:"XSEmu/runners/victory-lite",id:"xsemu-victory-lite",name:"XSEmu · VIctory Lite",family:"victory",evidence:"launcher_default"},
+    CatalogRoot{path:"XSEmu/runners/xsemu-core",id:"xsemu-xsemu-core",name:"XSEmu · XSEmu removed native core",family:"victory",evidence:"launcher_default"},
+];
+const ROAMING_CATALOG:&[CatalogRoot]=&[
+    CatalogRoot{path:"app.tequila.launcher",id:"tequila-recompdev",name:"Tequila · recompdev (roaming)",family:"larp",evidence:"launcher_default"},
+    CatalogRoot{path:"GimzzyLarp",id:"gimzzy-roaming",name:"GIMZZY (roaming data)",family:"larp",evidence:"launcher_default"},
+];
+// A three-member archive is accepted only from a named catalog adapter
+// after complete native manifest and paired ASAV validation. The label
+// remains a routing hint rather than evidence of actual executable ownership.
+pub(crate) fn preservation_family(id:&str)->Option<&'static str>{
+    match id{
+        "victory-family"=>Some("victory"),
+        "vodka"|"vodka-legacy"|"vodka-rdna"|"vodka-continued"|"vodka-continued-in-place"|"vodka-continued-roaming"=>Some("vodka"),
+        "larpcity-community"=>Some("larp"),
+        "kovak-family"=>Some("kovak"),
+        "tequila-neon-default"|"tequila-userdata"=>Some("larp"),
+        _=>LOCAL_CATALOG.iter().chain(ROAMING_CATALOG).find(|r|r.id==id).map(|r|r.family)
+    }
+}
 fn ordinary_here(path: &Path, dir: bool) -> bool {
     stats::local_volume(path) && stats::ordinary(path, dir).is_ok()
 }
@@ -88,6 +157,13 @@ pub(crate) fn shared_saves_clear(base:&Path)->bool{
     ordinary_here(&shared,true)&&is_absent(&shared.join("sharing.json"))
 }
 fn default_launch(base:&Path,ids:&[&str],cfg:Option<&Value>)->bool {
+    default_launch_with_data(base,ids,cfg,None)
+}
+fn no_ambient_overrides()->bool{
+    !std::env::vars_os().any(|(k,_)|k.to_str().is_some_and(|n|
+        !["LOCALAPPDATA","APPDATA","USERPROFILE"].iter().any(|s|n.eq_ignore_ascii_case(s))&&override_env(n)))
+}
+fn default_launch_with_data(base:&Path,ids:&[&str],cfg:Option<&Value>,fixed_data:Option<&Path>)->bool {
     let Some(cfg)=cfg else{return false};
     if !shared_saves_clear(base){return false}
     // Refuse ambiguous shared/custom installation layouts. No following paths
@@ -96,10 +172,7 @@ fn default_launch(base:&Path,ids:&[&str],cfg:Option<&Value>)->bool {
        nonempty(cfg,"SharedSavesEnabled") || nonempty(cfg,"SharedSaveRoot") ||
        nonempty(cfg,"SharedSavesRoot") || nonempty(cfg,"PlayerRunnerFolders") ||
        ids.iter().any(|id|linked(cfg,id)) {return false}
-    if std::env::vars_os().any(|(k,_)|k.to_str().is_some_and(|n|
-        !["LOCALAPPDATA","APPDATA","USERPROFILE"].iter().any(|s|n.eq_ignore_ascii_case(s))&&override_env(n))) {
-        return false
-    }
+    if !no_ambient_overrides(){return false}
     let opt=base.join("AmericasLauncher/launch-options.json");
     if is_absent(&opt) {
         // A missing file, not inaccessible ancestor or reparse point.
@@ -113,7 +186,19 @@ fn default_launch(base:&Path,ids:&[&str],cfg:Option<&Value>)->bool {
         if row.keys().any(|k|!matches!(k.as_str(),"env"|"extraArgs")){return false}
         match row.get("env") {
             None=>{},
-            Some(Value::Object(m))=>if m.keys().any(|n|override_env(n)){return false},
+            Some(Value::Object(m))=>{
+                let mut seen=std::collections::BTreeSet::new();
+                for (n,value) in m{
+                    if !seen.insert(n.to_ascii_uppercase()){return false}
+                    if !override_env(n){continue}
+                    // AmericasLauncher resolves this exact placeholder under
+                    // the registered Continued release directory. Never
+                    // expand or follow arbitrary user-provided data paths.
+                    if n.eq_ignore_ascii_case("LARP_DATA_DIR")&&fixed_data.is_some_and(|data|
+                        value.as_str().is_some_and(|s|s==r"{sourceDir}\data"||same_path(Path::new(s),data))){continue}
+                    return false
+                }
+            },
             _=>return false,
         }
         // Only a narrow known renderer option may coexist with the default
@@ -134,6 +219,102 @@ fn default_launch(base:&Path,ids:&[&str],cfg:Option<&Value>)->bool {
 fn exact_exe(path:&Path)->bool{
     ordinary_here(path,false)&&stats::ordinary_file_identity(path)
 }
+// Source facts: AmericasLauncher's runners.json / RunnerService.cs declare
+// LocalAppData/vodka-continued and use the exact continued executable. The
+// standalone fork's README, launcher config/paths documentation and SAVES.md
+// retain old data folders, including portable and roaming configurations.
+fn continued_here(root:&Path)->bool{
+    ordinary_here(root,true)&&[CONTINUED_EXE,CONTINUED_LAUNCHER].iter()
+        .any(|name|!is_absent(&root.join(name)))
+}
+// An explicit ordinary roaming launcher config may name a standalone
+// core outside LocalAppData. It must bind the exact continued executable
+// basename to an already supported data root; it is not a custom data
+// directory or an invitation to scan arbitrary installations.
+fn configured_roaming_host(data_root:&Path,roaming:Option<&Path>)->Option<PathBuf>{
+    let cfg=stats::json_file(&roaming?.join(VODKA_ROAMING_ROOT).join("launcher-config.json"),256*1024)?;
+    let paths=cfg.get("paths")?.as_object()?;
+    let data=Path::new(paths.get("dataDir")?.as_str()?);
+    let exe=PathBuf::from(paths.get("larpExe")?.as_str()?);
+    if !stats::local_volume(data)||!stats::local_volume(&exe)||
+       !same_path(data,&data_root.join("data"))||
+       !exe.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.eq_ignore_ascii_case(CONTINUED_EXE)){
+        return None
+    }
+    exe.parent().map(Path::to_owned)
+}
+fn continued_host_roots(base:&Path,data_root:&Path,roaming:Option<&Path>)->Vec<PathBuf>{
+    let mut roots=vec![base.join("vodka"),base.join(CONTINUED_ROOT)];
+    if let Some(host)=configured_roaming_host(data_root,roaming){
+        if !roots.iter().any(|r|same_path(r,&host)){roots.push(host)}
+    }
+    roots
+}
+pub(crate) fn continued_in_place_at(base:&Path,roaming:Option<&Path>,save:&Path)->bool{
+    let root=base.join("vodka");
+    protected_root_matches(save,&save_root(&root))&&(continued_here(&root)||
+        standalone_config(&base.join(CONTINUED_ROOT),&root,roaming).is_some()||
+        configured_roaming_host(&root,roaming).is_some())
+}
+fn standalone_config(host_root:&Path,data_root:&Path,roaming:Option<&Path>)->Option<Value>{
+    let exe=host_root.join(CONTINUED_EXE);
+    if !exact_exe(&exe)||!exact_exe(&host_root.join(CONTINUED_LAUNCHER)){return None}
+    let beside=host_root.join("launcher-config.json");
+    let portable=host_root.join("vodka-portable.txt");
+    // A readable config by the launcher or its portable marker takes
+    // precedence. An unsafe existing local record never falls back to roaming.
+    let cfg=if !is_absent(&beside)||!is_absent(&portable){
+        if !is_absent(&portable)&&!exact_exe(&portable){return None}
+        stats::json_file(&beside,256*1024)?
+    }else{
+        stats::json_file(&roaming?.join(VODKA_ROAMING_ROOT).join("launcher-config.json"),256*1024)?
+    };
+    let paths=cfg.get("paths")?.as_object()?;
+    // Only explicit exact paths; do not infer missing fields, expand variables,
+    // or follow a configured custom save directory or arbitrary runner image.
+    if !same_path(Path::new(paths.get("larpExe")?.as_str()?),&exe)||
+       !same_path(Path::new(paths.get("dataDir")?.as_str()?),&data_root.join("data")){
+        return None
+    }
+    Some(cfg)
+}
+fn standalone_title(base:&Path,host_root:&Path,data_root:&Path,roaming:Option<&Path>)->Option<PathBuf>{
+    if !no_ambient_overrides()||
+        (!is_absent(&base.join("AmericasLauncher"))&&!shared_saves_clear(base)){
+        return None
+    }
+    let cfg=standalone_config(host_root,data_root,roaming)?;
+    match cfg.get("launch"){
+        None=>{},
+        Some(Value::Object(m))=>if m.get("customEnv").is_some_and(|v|v.as_str().is_none_or(|s|!s.trim().is_empty())){return None},
+        _=>return None,
+    }
+    let game=PathBuf::from(cfg.get("paths")?.get("gameDir")?.as_str()?);
+    if !ordinary_here(&game,true){return None}
+    let image=game.join("game_scarlett_master.exe");
+    exact_exe(&image).then_some(image)
+}
+fn continued_markers_default(root:&Path)->bool{
+    // RunnerService may use alternate exe names from either marker. If
+    // present, check their bounded content rather than following such paths.
+    let marker=root.join(".al-exe.txt");
+    if !is_absent(&marker){
+        let Some(raw)=stats::checked_read(&marker,4096).ok()else{return false};
+        if std::str::from_utf8(&raw).ok().is_none_or(|s|!s.trim().eq_ignore_ascii_case(CONTINUED_EXE)){return false}
+    }
+    let release=root.join(".al-release.txt");
+    if !is_absent(&release){
+        let Some(raw)=stats::checked_read(&release,16384).ok()else{return false};
+        let Ok(raw)=std::str::from_utf8(&raw)else{return false};
+        let mut fields=std::collections::BTreeMap::new();
+        for line in raw.lines().filter(|l|!l.trim().is_empty()){
+            let Some((key,value))=line.split_once('=')else{return false};
+            if fields.insert(key.trim().to_ascii_lowercase(),value.trim()).is_some(){return false}
+        }
+        if fields.get("exe").is_none_or(|s|!s.eq_ignore_ascii_case(CONTINUED_EXE)){return false}
+    }
+    true
+}
 fn title_root(root:&Path)->PathBuf{root.join("data").join(TITLE_ID)}
 fn save_root(root:&Path)->PathBuf{title_root(root).join("saves")}
 fn protected_root_matches(save:&Path,known:&Path)->bool{
@@ -141,13 +322,51 @@ fn protected_root_matches(save:&Path,known:&Path)->bool{
     // An ordinary Windows 8.3 name, SUBST path or other physical alias is
     // not a new unrelated profile. Identity matching is protection only:
     // candidate_for_path remains exact and never admits an alias to writes.
-    if !ordinary_here(save,true)||!ordinary_here(known,true){return false}
+    if !ordinary_here(known,true)||!ordinary_here(save,true){return false}
     crate::vault_core::directory_identity(save).ok().zip(crate::vault_core::directory_identity(known).ok())
         .is_some_and(|(a,b)|a==b)
 }
+// A missing nested parent is normal absence, not an unsafe root. Probe
+// components separately and never traverse an existing reparse point.
+fn catalog_present(base:&Path,relative:&str)->bool{
+    let mut path=base.to_owned();
+    for component in Path::new(relative).components(){
+        path.push(component);
+        if ordinary_here(&path,true){continue}
+        return !is_absent(&path)
+    }
+    true
+}
+// Exact vendor defaults, not a drive scan. Other portable and configured
+// locations remain unverified; never infer identity from their names.
+fn tequila_fixed_roots()->Vec<(PathBuf,&'static str,&'static str)>{
+    #[cfg(windows)]
+    {vec![(PathBuf::from(r"C:\Games\TEQUILA\runner"),"tequila-neon-default","TEQUILA · neon-agi (default installation)"),
+          (PathBuf::from(r"F:\UserData\tequila-launcher"),"tequila-userdata","Tequila · recompdev (UserData)")]}
+    #[cfg(not(windows))]
+    {Vec::new()}
+}
+fn alternate_roots(bases:&[PathBuf],roaming:Option<&Path>)->Vec<PathBuf>{
+    let mut roots=Vec::new();
+    for b in bases.iter().take(2){
+        for n in [LARP_ROOT,VICTORY_ROOT,CONTINUED_ROOT].into_iter().chain(LOCAL_CATALOG.iter().map(|r|r.path)){
+            if catalog_present(b,n){roots.push(b.join(n))}
+        }
+    }
+    if let Some(r)=roaming{
+        for n in [RDNA_ROOT,VODKA_ROAMING_ROOT,KOVAK_ROOT].into_iter().chain(ROAMING_CATALOG.iter().map(|r|r.path)){
+            if catalog_present(r,n){roots.push(r.join(n))}
+        }
+    }
+    for (root,_,_) in tequila_fixed_roots(){if ordinary_here(&root,true){roots.push(root)}}
+    roots
+}
 fn recognized_extended(base:&Path,roaming:Option<&Path>,save:&Path)->bool{
-    [base.join(LARP_ROOT),base.join(VICTORY_ROOT)].iter().any(|r|protected_root_matches(save,&save_root(r)))||
-        roaming.is_some_and(|r|protected_root_matches(save,&save_root(&r.join(RDNA_ROOT))))
+    [LARP_ROOT,VICTORY_ROOT,CONTINUED_ROOT].into_iter().chain(LOCAL_CATALOG.iter().map(|r|r.path))
+        .any(|n|protected_root_matches(save,&save_root(&base.join(n))))||
+        continued_in_place_at(base,roaming,save)||
+        roaming.is_some_and(|r|[RDNA_ROOT,VODKA_ROAMING_ROOT,KOVAK_ROOT].into_iter().chain(ROAMING_CATALOG.iter().map(|x|x.path))
+            .any(|n|protected_root_matches(save,&save_root(&r.join(n)))))
 }
 pub(crate) fn is_documented_vodka_alias(save:&Path)->bool{
     stats::local_bases().iter().any(|b|["vodka","larp"].iter()
@@ -163,8 +382,7 @@ pub(crate) fn has_alternate_root(bases:&[PathBuf],roaming:Option<&Path>)->bool {
         }
         crate::vault_core::empty_restore_root(&save_root(root)).is_err()
     }
-    bases.iter().take(2).any(|b|present(&b.join(LARP_ROOT))||present(&b.join(VICTORY_ROOT)))||
-        roaming.is_some_and(|r|present(&r.join(RDNA_ROOT)))
+    alternate_roots(bases,roaming).iter().any(|r|present(r))
 }
 /// Retain the old explicit Vodka watcher only when all additional roots
 /// are distinct ordinary trees, never linked/shared/ambiguous. No new
@@ -172,7 +390,7 @@ pub(crate) fn has_alternate_root(bases:&[PathBuf],roaming:Option<&Path>)->bool {
 pub(crate) fn can_keep_dedicated_watch(base:&Path,save:&Path,exe:&Path,cfg:Option<&Value>,
     bases:&[PathBuf],roaming:Option<&Path>)->bool {
     let current_root=base.join("vodka");
-    if !same_path(save,&save_root(&current_root))||
+    if continued_in_place_at(base,roaming,save)||!same_path(save,&save_root(&current_root))||
         ![current_root.join("vodka.exe"),base.join("AmericasLauncher/sources/vodka/target/release/vodka.exe")]
             .iter().any(|p|same_path(p,exe))||
         !exact_exe(exe)||!default_launch(base,&["vodka"],cfg){return false}
@@ -196,10 +414,7 @@ pub(crate) fn can_keep_dedicated_watch(base:&Path,save:&Path,exe:&Path,cfg:Optio
         }
         true
     }
-    let mut roots=Vec::new();
-    for b in bases.iter().take(2){roots.push(b.join(LARP_ROOT));roots.push(b.join(VICTORY_ROOT));}
-    if let Some(r)=roaming{roots.push(r.join(RDNA_ROOT))}
-    for root in roots{
+    for root in alternate_roots(bases,roaming){
         let alternate=save_root(&root);
         let mut missing=false;
         for p in [root.clone(),root.join("data"),title_root(&root),alternate.clone()]{
@@ -220,7 +435,8 @@ pub(crate) fn can_keep_dedicated_watch(base:&Path,save:&Path,exe:&Path,cfg:Optio
 }
 pub(crate) fn is_extended_path(save:&Path)->bool{
     let roaming=stats::roaming_data();
-    stats::local_bases().iter().any(|b|recognized_extended(b,roaming.as_deref(),save))
+    stats::local_bases().iter().any(|b|recognized_extended(b,roaming.as_deref(),save))||
+        tequila_fixed_roots().iter().any(|(r,_,_)|protected_root_matches(save,&save_root(r)))
 }
 fn enrich_row(row:&mut Value,id:&str,name:&str,family:&str,root:&Path,exe:Option<&Path>,
     physical:&Value,read_only:bool,migration:bool,img:Option<&Path>,reason:&str){
@@ -249,7 +465,7 @@ pub(crate) fn enrich_vodka(row:&mut Value,base:&Path,path:&Path,exe:Option<&Path
     let legacy=path.parent().and_then(Path::parent).and_then(Path::parent)
         .and_then(Path::file_name).and_then(|n|n.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("larp"));
     let root=base.join(if legacy{"larp"}else{"vodka"});
-    let (id,name)=if legacy{("vodka-legacy","Vodka (legacy shared LARP root)")}else{
+    let (id,name)=if legacy{("vodka-legacy","LARP / Vodka (shared legacy data)")}else{
         ("vodka","Vodka")
     };
     let physical=if row["autoEligible"]==true&&row["restoreOnly"]!=true{stats::story_inner(path).unwrap_or(Value::Null)}else{Value::Null};
@@ -309,8 +525,10 @@ fn candidate(root:&Path,id:&str,name:&str,family:&str,exe:Option<PathBuf>,
     // Explicit, populated native source only. The bounded metadata scan
     // verifies four-file container completeness and ordinary identity but
     // does not hash full payloads; the transfer/restore check is separate.
-    let native=exact&&complete&&crate::vault_core::scan(&save).ok().is_some_and(|rows|
+    let native=complete&&crate::vault_core::scan(&save).ok().is_some_and(|rows|
         crate::vault_core::validate_set(rows.keys().map(String::as_str)).ok().flatten()==Some(crate::vault_core::Family::Native));
+    let three=complete&&!native&&crate::vault_core::scan_three(&save).ok().is_some_and(|rows|
+        crate::vault_core::validate_three_set(rows.keys().map(String::as_str)).ok().flatten()==Some(crate::vault_core::Family::Native));
     let migration=exact&&image.is_some()&&(native||clean);
     let selectable=migration&&native;
     let ambiguous=!ordinary&&!missing || count.is_none() || count.is_some_and(|n|n>1);
@@ -323,9 +541,35 @@ fn candidate(root:&Path,id:&str,name:&str,family:&str,exe:Option<PathBuf>,
       "autoEligible":selectable,"restoreOnly":clean||missing,"createOnFinish":false,
       "processName":null,"processVerified":false,"processSuggestion":null,"ambiguous":ambiguous});
     enrich_row(&mut row,id,name,family,root,exe.as_deref(),&physical,read_only,migration,image.as_deref(),reason);
+    row["archiveLayout"]=if native{json!("native_four")}else if three{json!("native_three")}else{Value::Null};
+    row["archiveEligible"]=json!(native||three);
     Some(row)
 }
 
+fn catalog_row(base:&Path,spec:&CatalogRoot,cfg:Option<&Value>)->Option<Value>{
+    if !catalog_present(base,spec.path){return None}
+    let root=base.join(spec.path);
+    // CNF's original and AMD installs use exact default data folders and
+    // bin/larp.exe, just like the already supported community adapter.
+    // Other catalog families are not independently proven to be active.
+    let verified=match spec.id{
+        "cnf-original"=>Some(("CnfFolder","CnfTag")),
+        "cnf-amd"=>Some(("CnfAmdFolder","CnfAmdTag")),
+        _=>None
+    };
+    let exe=root.join("bin/larp.exe");
+    let exact=verified.is_some_and(|(path_key,tag_key)|exact_exe(&exe)&&
+        default_launch(base,&[spec.id],cfg)&&cfg.is_some_and(|c|!path_override(c,path_key,&root)&&
+        (referenced(c,spec.id)||c.get(tag_key).and_then(Value::as_str).is_some_and(|s|!s.trim().is_empty()))));
+    let image=exact.then(||title_image(cfg)).flatten();
+    let mut row=candidate(&root,spec.id,spec.name,spec.family,exact.then_some(exe),image,exact)?;
+    row["rootEvidence"]=json!(spec.evidence);
+    // A name or clear header alone never makes a public catalog entry
+    // archival-ready: demand one complete supported tree. The actual
+    // archive transaction will additionally validate manifests and digests.
+    if row["archiveEligible"]!=true&&row["migrationEligible"]!=true{row["readOnlyEligible"]=json!(false);}
+    Some(row)
+}
 /// Bounded enumeration of the new fixed roots. No launch, config changes,
 /// writing, or recursive search. Unknown family roots remain read-only.
 pub(crate) fn extended_at(bases:&[PathBuf],roaming:Option<&Path>)->Vec<Value>{
@@ -334,6 +578,7 @@ pub(crate) fn extended_at(bases:&[PathBuf],roaming:Option<&Path>)->Vec<Value>{
         if !ordinary_here(base,true){continue}
         let cfg=config_at(base);
         let doc=cfg.as_ref();
+        for spec in LOCAL_CATALOG{if let Some(row)=catalog_row(base,spec,doc){out.push(row)}}
         let launch=default_launch(base,&["cnf-community"],doc);
         let larp=base.join(LARP_ROOT);
         let larp_exe=larp.join("bin/larp.exe");
@@ -344,14 +589,72 @@ pub(crate) fn extended_at(bases:&[PathBuf],roaming:Option<&Path>)->Vec<Value>{
              referenced(c,"cnf-community")));
         if let Some(row)=candidate(&larp,"larpcity-community","LarpCity Community","larp",
             executable.then_some(larp_exe),exact.then(||title_image(doc)).flatten(),exact){out.push(row)}
+        // New dedicated AmericasLauncher install. Author's standalone
+        // configuration can independently corroborate this same native root.
+        let continued=base.join(CONTINUED_ROOT);
+        let host=continued.join(CONTINUED_EXE);
+        let executable=exact_exe(&host);
+        let americas=if executable&&continued_markers_default(&continued)&&
+            default_launch_with_data(base,&[CONTINUED_ROOT],doc,Some(&continued.join("data")))&&
+            doc.is_some_and(|c|referenced(c,CONTINUED_ROOT)){title_image(doc)}else{None};
+        let mut proofs:Vec<_>=continued_host_roots(base,&continued,roaming).iter().filter_map(|root|
+            standalone_title(base,root,&continued,roaming).map(|image|(root.join(CONTINUED_EXE),image))).collect();
+        if let Some(image)=americas{
+            if !proofs.iter().any(|(h,i)|same_path(h,&host)&&same_path(i,&image)){proofs.push((host.clone(),image))}
+        }
+        let (bound_host,image)=if proofs.len()==1{
+            let (h,i)=proofs.remove(0);(Some(h),Some(i))
+        }else{(None,None)};
+        let exact=image.is_some();
+        if let Some(row)=candidate(&continued,CONTINUED_ROOT,"Vodka Continued","vodka",
+            bound_host.or_else(||executable.then_some(host)),image,exact){out.push(row)}
+        // An in-place standalone upgrade retains the old root. Never list
+        // the same saves tree as a second original Vodka destination.
+        let old=base.join("vodka");
+        if continued_in_place_at(base,roaming,&save_root(&old)){
+            let proofs:Vec<_>=continued_host_roots(base,&old,roaming).iter().filter_map(|root|
+                standalone_title(base,root,&old,roaming).map(|image|(root.join(CONTINUED_EXE),image))).collect();
+            let (host,image)=if proofs.len()==1{
+                let (h,i)=proofs.into_iter().next().unwrap();(Some(h),Some(i))
+            }else{(None,None)};
+            let exact=image.is_some();
+            if let Some(row)=candidate(&old,"vodka-continued-in-place","Vodka Continued (existing data)","vodka",
+                host,image,exact){out.push(row)}
+        }
         // This directory is used by multiple VIctory forks including Suspect.
         // We may validate a save header, but cannot select one executable by
         // basename or infer which fork owns a shared data root.
         let victory=base.join(VICTORY_ROOT);
-        if let Some(row)=candidate(&victory,"victory-family","VIctory / Suspect (shared data)","victory",
+        if let Some(row)=candidate(&victory,"victory-family","VIctory / Suspect / SandBar / Foxhound (shared data)","victory",
             None,None,false){out.push(row)}
         // RDNA data root is Roaming AppData, not a legacy Vodka LARP folder.
         if let Some(roaming)=roaming.filter(|r|ordinary_here(r,true)){
+            for spec in ROAMING_CATALOG{if let Some(row)=catalog_row(roaming,spec,None){
+                // Roaming catalog roots do not depend on the presence of a
+                // particular Americas launcher base; dedupe without promotion.
+                if !out.iter().any(|r|r["path"]==row["path"]){out.push(row)}
+            }}
+            // Standalone default roaming data location. The exact explicit
+            // configured core is considered, never guessed or discovered
+            // by searching arbitrary folders.
+            let root=roaming.join(VODKA_ROAMING_ROOT);
+            let mut proof=Vec::new();
+            for host_root in continued_host_roots(base,&root,Some(roaming)){
+                if let Some(image)=standalone_title(base,&host_root,&root,Some(roaming)){
+                    proof.push((host_root.join(CONTINUED_EXE),image));
+                }
+            }
+            let (host,image)=if proof.len()==1{
+                let (h,i)=proof.remove(0);(Some(h),Some(i))
+            }else{(None,None)};
+            let exact=image.is_some();
+            if let Some(row)=candidate(&root,"vodka-continued-roaming","Vodka / Continued (roaming data)","vodka",host,image,exact){push_roaming(&mut out,row)}
+            // AmericasLauncher documents Kovak's separate roaming data.
+            // No installed/configured executable identity or real format
+            // equivalence is proven, so recognize the family for read-only
+            // inspection / normal local archival backup only.
+            let kovak=roaming.join(KOVAK_ROOT);
+            if let Some(row)=candidate(&kovak,"kovak-family","Project Kovak (shared data)","kovak",None,None,false){push_roaming(&mut out,row)}
             let rdna=roaming.join(RDNA_ROOT);
             let host=base.join("AmericasLauncher/sources/vodka-rdna/target/release/vodka.exe");
             let executable=exact_exe(&host);
@@ -359,24 +662,37 @@ pub(crate) fn extended_at(bases:&[PathBuf],roaming:Option<&Path>)->Vec<Value>{
                 referenced(c,"vodka-rdna"));
             if let Some(row)=candidate(&rdna,"vodka-rdna","Vodka-RDNA","vodka",
                 executable.then_some(host),exact.then(||title_image(doc)).flatten(),exact){
-                // If two registered launcher roots point to one physical save
-                // directory, keep one explicit ambiguous row, not a guess.
-                if let Some(previous)=out.iter_mut().find(|r|r["path"].as_str().zip(row["path"].as_str())
-                    .is_some_and(|(a,b)|same_path(Path::new(a),Path::new(b)))){
-                    previous["ambiguous"]=json!(true);
-                    previous["migrationEligible"]=json!(false);
-                    previous["autoEligible"]=json!(false);
-                    previous["executablePath"]=Value::Null;
-                    previous["executableVerified"]=json!(false);
-                    previous["titleImage"]=Value::Null;
-                    previous["reason"]=json!("multiple_launcher_roots");
-                }else{out.push(row)}
+                push_roaming(&mut out,row)
             }
+        }
+    }
+    for (root,id,name) in tequila_fixed_roots(){
+        // Do not probe a missing drive or descend a linked installation.
+        if !ordinary_here(&root,true){continue}
+        if id=="tequila-neon-default"&&!ordinary_here(&root.join("bin/tequila.exe"),false){continue}
+        if let Some(mut row)=candidate(&root,id,name,"larp",None,None,false){
+            row["rootEvidence"]=json!("launcher_default");
+            if row["archiveEligible"]!=true{row["readOnlyEligible"]=json!(false);}
+            if !out.iter().any(|r|r["path"]==row["path"]){out.push(row)}
         }
     }
     out
 }
 
+fn push_roaming(rows:&mut Vec<Value>,row:Value){
+    // Multiple registered launcher roots for the same roaming data folder
+    // are ambiguous rather than silently accepting either executable.
+    if let Some(previous)=rows.iter_mut().find(|r|r["path"].as_str().zip(row["path"].as_str())
+        .is_some_and(|(a,b)|same_path(Path::new(a),Path::new(b)))){
+        previous["ambiguous"]=json!(true);
+        previous["migrationEligible"]=json!(false);
+        previous["autoEligible"]=json!(false);
+        previous["executablePath"]=Value::Null;
+        previous["executableVerified"]=json!(false);
+        previous["titleImage"]=Value::Null;
+        previous["reason"]=json!("multiple_launcher_roots");
+    }else{rows.push(row)}
+}
 pub fn candidates()->Vec<Value> {
     stats::discovery()["candidates"].as_array().cloned().unwrap_or_default()
 }

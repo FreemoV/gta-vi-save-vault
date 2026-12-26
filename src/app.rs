@@ -1068,6 +1068,47 @@ impl App {
     }
     fn migration(&self, s: &mut State, name: &str, body: Value) -> ApiResult {
         self.migration_allowed(s,name!="runner-preflight")?;
+        if name=="runner-publish" {
+            keys(&body,&["id","confirm"])?;
+            if !yes(&body,"confirm")?{return Err(ApiError::bad("Confirm sending this converted archive to your selected cloud."))}
+            if s.cfg.pending(){return Err(ApiError::conflict(review_message()))}
+            let id=text(&body,"id")?;
+            if !vault_core::valid_id(id){return Err(ApiError::bad("Invalid converted archive ID."))}
+            let cfg=s.cfg.clone();
+            let history=self.history_dir(&cfg).ok_or_else(||ApiError::bad("Choose a vault location first."))?;
+            let origin=history.join(format!("{id}.zip"));
+            return if remote(&cfg.provider){
+                let token=self.oauth.access_token(&cfg.provider).map_err(bad)?;
+                let mut armed=false;
+                let mut guard=||{
+                    if !armed{self.arm_review(s).map_err(|e|vault_core::VaultError(e.message))?;armed=true}
+                    Ok(())
+                };
+                match cfg.provider.as_str(){
+                    "google"=>crate::google_drive::DriveSync::new(&token).map_err(bad)?.publish_normalized_guarded(&origin,&mut guard),
+                    "yandex"=>crate::yandex_drive::YandexSync::new(&token).map_err(bad)?.publish_normalized_guarded(&origin,&mut guard),
+                    _=>return Err(ApiError::bad("Choose a supported cloud provider."))
+                }.map_err(bad)
+            }else{
+                vault_core::publish_normalized_current(Path::new(&cfg.vault_dir),&origin,&mut ||Ok(())).map_err(bad)
+            };
+        }
+        if name=="runner-convert" {
+            keys(&body,&["path","target","confirm"])?;
+            if !yes(&body,"confirm")?{return Err(ApiError::bad("Confirm creating a separate converted ZIP."))}
+            let path=PathBuf::from(config::clean_path(text(&body,"path")?,true)?);
+            let four=match text(&body,"target")?{
+                "four"=>true,"three"=>false,_=>return Err(ApiError::bad("Choose the supported four-member or legacy three-member archive layout."))
+            };
+            // No current source runner or game profile is necessary for
+            // an archive-only conversion. Write the new artifact to the
+            // vault's local history (four) or separate export directory (three).
+            let output=if four{self.history_dir(&s.cfg).ok_or_else(||ApiError::bad("Choose a vault location first."))?}
+                else{self.migration_safety_dir()?};
+            let mut result=crate::runner_transfer::convert_archive(&path,&output,four).map_err(bad)?;
+            result["backupDir"]=json!(output);
+            return Ok(result)
+        }
         if name=="runner-backup" {
             keys(&body,&["source","confirm"])?;
             if !yes(&body,"confirm")? { return Err(ApiError::bad("Confirm creating the local recovery copy.")); }
@@ -1432,7 +1473,7 @@ impl Backend for App {
         self.require_open()?;
         match name {
             "config" => self.update(&mut s, body),
-            "runner-preflight" | "runner-transfer" | "runner-backup" => self.migration(&mut s,name,body),
+            "runner-preflight" | "runner-transfer" | "runner-backup" | "runner-convert" | "runner-publish" => self.migration(&mut s,name,body),
             "setup-cancel" => self.cancel_setup(&mut s, body),
             "backup" | "restore" | "import" | "push" | "pull" | "resolve" | "export-config"
             | "photo-config"

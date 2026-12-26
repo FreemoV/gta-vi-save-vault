@@ -9,7 +9,7 @@ B=r"C:\Demo\LarpCity\data\7952987A\saves"
 C=r"C:\Demo\VIctory\data\7952987A\saves"
 rows=[dict(path=A,runnerId="vodka",runnerName="Vodka",readOnlyEligible=True,migrationEligible=True),dict(path=B,runnerId="larpcity-community",runnerName="LarpCity Community",readOnlyEligible=True,migrationEligible=True),dict(path=C,runnerId="victory-family",runnerName="VIctory / Suspect",readOnlyEligible=True,migrationEligible=False)]
 summary=dict(hash="a"*64,files=12,bytes=351412,createdAt="2026-12-24T11:00:00Z",latestSaveAt="2026-12-24T11:00:00Z")
-state=dict(appVersion="0.8.7",config=dict(saveDir=A,vaultDir=r"C:\Demo\Vault",provider="local",watchEnabled=False,historyEnabled=False,processName="",setupComplete=True),onboarding=dict(required=False,canCancel=True,paths=[A],candidates=[],status="unique",defaultVaultDir=r"C:\Demo\Vault"),files=[],snapshots=[],warnings=[],watchSupported=False,watcher=dict(status="off"),sync=dict(state="same",local=summary,cloud=summary,canPull=True,canPush=True,candidates=[],canResolve=False,restorePending=False),auth=dict(provider="local",connected=False,configured=False))
+state=dict(appVersion="0.8.8",config=dict(saveDir=A,vaultDir=r"C:\Demo\Vault",provider="local",watchEnabled=False,historyEnabled=False,processName="",setupComplete=True),onboarding=dict(required=False,canCancel=True,paths=[A],candidates=[],status="unique",defaultVaultDir=r"C:\Demo\Vault"),files=[],snapshots=[],warnings=[],watchSupported=False,watcher=dict(status="off"),sync=dict(state="same",local=summary,cloud=summary,canPull=True,canPush=True,candidates=[],canResolve=False,restorePending=False),auth=dict(provider="local",connected=False,configured=False))
 requests=[]
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self,*args,**kw):super().__init__(*args,directory=str(ROOT/"web"),**kw)
@@ -25,7 +25,18 @@ class Handler(SimpleHTTPRequestHandler):
         else:super().do_GET()
     def do_POST(self):
         raw=json.loads(self.rfile.read(int(self.headers['Content-Length'])));requests.append(("POST",self.path,raw))
-        if self.path=='/api/runner-preflight':
+        if self.path=='/api/pick-archive':
+            assert raw=={};self.answer(dict(path=r"C:\Demo\Vault\old.zip"))
+        elif self.path=='/api/runner-convert':
+            assert raw.get('path')==r"C:\Demo\Vault\old.zip" and raw.get('confirm') is True
+            if raw.get('target')=='three':
+                self.answer(dict(id='demo-three',files=9,archivePath=r"C:\Demo\Vault\legacy.zip"))
+            elif raw.get('target')=='four':
+                self.answer(dict(id='demo-four',files=12,archivePath=r"C:\Demo\Vault\normalized.zip"))
+            else:raise AssertionError('unexpected conversion target')
+        elif self.path=='/api/runner-publish':
+            assert raw==dict(id='demo-four',confirm=True);self.answer(dict(id='demo-cloud',archivePath=r"C:\Demo\Vault\cloud.zip"))
+        elif self.path=='/api/runner-preflight':
             if raw['source']==C:
                 assert raw['destination']==A
                 self.answer(dict(state='unknown',code='source_preservation_only',canTransfer=False,canBackup=True,fingerprint=None))
@@ -59,9 +70,9 @@ def main():
             print(result.stdout.strip());print(result.stderr.strip())
             if result.returncode:raise AssertionError("wizard UI test failed")
             posts=[v[1] for v in requests if v[0]=="POST"]
-            assert posts==['/api/runner-preflight','/api/runner-backup','/api/runner-preflight','/api/runner-backup','/api/runner-preflight','/api/runner-transfer'],posts
+            assert posts==['/api/pick-archive','/api/runner-convert','/api/pick-archive','/api/runner-convert','/api/runner-publish','/api/runner-preflight','/api/runner-backup','/api/runner-preflight','/api/runner-backup','/api/runner-preflight','/api/runner-transfer'],posts
             assert not any(v[1] in ("/api/stats","/api/push","/api/pull","/api/config") for v in requests)
-            print("6 explicit mock POSTs only; no stats/cloud/config writes.")
+            print("11 explicit mock POSTs only; no live stats/cloud/config writes.")
         finally:
             proc.terminate()
             try:proc.wait(timeout=10)

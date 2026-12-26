@@ -21,6 +21,12 @@ await wait("document.getElementById('main')?.getAttribute('aria-busy')==='false'
 await click('open-migration');
 await wait("document.getElementById('migration-dialog').open&&document.getElementById('migration-from').options.length===4&&!document.getElementById('migration-rescan').disabled",'three auto-detected candidates');
 await wait("document.getElementById('migration-from').value==="+JSON.stringify(x.a)+"&&document.getElementById('migration-to').value===''&&document.getElementById('migration-transfer').disabled",'source selected, destination not auto-selected');
+await click('migration-convert-three');
+await wait("document.getElementById('migration-details').textContent.includes('legacy.zip')&&document.getElementById('migration-publish').hidden&&document.getElementById('migration-transfer').disabled",'legacy export cannot be published or restored');
+await click('migration-convert-four');
+await wait("document.getElementById('migration-details').textContent.includes('normalized.zip')&&!document.getElementById('migration-publish').hidden&&!document.getElementById('migration-publish').disabled",'normalized archive may be published explicitly');
+await click('migration-publish');
+await wait("document.getElementById('migration-details').textContent.includes('cloud.zip')&&document.getElementById('migration-publish').hidden",'publish only after explicit button');
 await change('migration-to',x.c);await click('migration-check');
 await wait("document.getElementById('migration-result').dataset.state==='unknown'&&document.getElementById('migration-transfer').disabled&&!document.getElementById('migration-backup').disabled",'unknown build blocked and backup offered');
 await click('migration-backup');

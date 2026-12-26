@@ -42,13 +42,13 @@ pub struct SyncBaseline { pub hash:Option<String>, pub revision:Option<String> }
 
 pub(crate) fn utc_time(t:SystemTime)->String { DateTime::<Utc>::from(t).to_rfc3339_opts(SecondsFormat::Micros,true) }
 pub(crate) fn utc()->String { Utc::now().to_rfc3339_opts(SecondsFormat::Micros,true) }
-fn ts(s:&str)->VaultResult<DateTime<Utc>> {
+pub(crate) fn ts(s:&str)->VaultResult<DateTime<Utc>> {
     if !s.ends_with('Z') || s.len()<20 || s.len()>27 || !s.is_ascii() { return fail("Invalid snapshot timestamp."); }
     let d=DateTime::parse_from_rfc3339(s).map_err(|_|VaultError("Invalid snapshot timestamp.".into()))?;
     Ok(d.with_timezone(&Utc))
 }
 fn new_id(created:&str)->VaultResult<String> { Ok(format!("{}-{}",ts(created)?.format("%Y%m%dT%H%M%S%6fZ"), &Uuid::new_v4().simple().to_string()[..16])) }
-fn valid_id(id:&str)->bool {
+pub(crate) fn valid_id(id:&str)->bool {
     let b=id.as_bytes(); b.len()==39 && b[8]==b'T' && b[21]==b'Z' && b[22]==b'-' && b[..8].iter().all(u8::is_ascii_digit)
         && b[9..21].iter().all(u8::is_ascii_digit) && lower_hex(&id[23..],16)
 }
@@ -270,9 +270,10 @@ impl Manifest {
     fn new(kind:&str)->VaultResult<Self>{let created=utc();Ok(Self{format:"vice-city-save-vault".into(),version:1,id:new_id(&created)?,created_at:created,kind:kind.into(),files:vec![]})}
     fn validate(&self,ident:Option<&str>)->VaultResult<()> {
         if self.format!="vice-city-save-vault"||self.version!=1||!valid_id(&self.id)||ident.is_some_and(|id|id!=self.id)
-            ||self.id[..22]!=ts(&self.created_at)?.format("%Y%m%dT%H%M%S%6fZ").to_string()||!matches!(self.kind.as_str(),"manual"|"after-exit"|"pre-restore")||self.files.is_empty()||self.files.len()>MAX_FILES{return fail("Invalid or unsupported snapshot manifest.")}
+            ||self.id[..22]!=ts(&self.created_at)?.format("%Y%m%dT%H%M%S%6fZ").to_string()||!matches!(self.kind.as_str(),"manual"|"after-exit"|"pre-restore"|"runner-normalized")||self.files.is_empty()||self.files.len()>MAX_FILES{return fail("Invalid or unsupported snapshot manifest.")}
         let mut total=0u64;for r in &self.files{if shape(&r.name).is_none()||r.bytes>MAX_FILE||!valid_hash(&r.sha256){return fail("Unsafe snapshot member name, size or digest.")};ts(&r.modified_at)?;total=total.checked_add(r.bytes).ok_or_else(||VaultError("Excessive expanded snapshot size.".into()))?;}
-        if total>MAX_TOTAL{return fail("Excessive expanded snapshot size.")};validate_set(self.files.iter().map(|r|r.name.as_str()))?;Ok(())
+        if total>MAX_TOTAL{return fail("Excessive expanded snapshot size.")};let family=validate_set(self.files.iter().map(|r|r.name.as_str()))?;
+        if self.kind=="runner-normalized"&&family!=Some(Family::Native){return fail("Normalized archives require a complete native save tree.")}Ok(())
     }
 }
 fn contents(rows:&[Row])->Vec<(&str,u64,&str)>{let mut v:Vec<_>=rows.iter().map(|r|(r.name.as_str(),r.bytes,r.sha256.as_str())).collect();v.sort();v}
@@ -297,7 +298,7 @@ fn verify_source(root:&Path,before:&BTreeMap<String,Stamp>,rows:&[Row])->VaultRe
 
 fn le16(b:&[u8],i:usize)->u16{u16::from_le_bytes([b[i],b[i+1]])}
 fn le32(b:&[u8],i:usize)->u32{u32::from_le_bytes(b[i..i+4].try_into().expect("bounded header"))}
-fn zip_preflight(f:&mut File)->VaultResult<BTreeMap<String,u64>> {
+pub(crate) fn zip_preflight(f:&mut File)->VaultResult<BTreeMap<String,u64>> {
     let len=f.metadata()?.len();if len<22||len>MAX_ARCHIVE{return fail("Truncated or oversized snapshot ZIP.")}
     f.seek(SeekFrom::End(-22))?;let mut end=[0u8;22];f.read_exact(&mut end)?;
     let count=le16(&end,10)as usize;let size=le32(&end,12)as u64;let start=le32(&end,16)as u64;
@@ -412,6 +413,9 @@ pub(crate) fn empty_restore_root(root:&Path)->VaultResult<()> {
 pub(crate) fn validate_pull_status(root:&Path,status:&mut Value,cloud:Option<&Manifest>){
     if status["state"]!="cloud_only"{return}
     let checked=empty_restore_root(root).and_then(|_|{
+        if cloud.is_some_and(|m|m.kind=="runner-normalized"){
+            return fail("Initialize the destination runner and create one matching profile save. The converted archive itself is self-contained.")
+        }
         if let Some(m)=cloud{check_restore_family(crate::stats::watch_source_path(root),&m.files)?}
         Ok(())
     });
@@ -439,7 +443,17 @@ pub(crate) fn restore_archive_guard_each(root:&Path,safety:&Path,archive_path:&P
     if let Some(e)=expected{if optional_hash(&local)!=e.local_hash||Some(content_hash(&m.files))!=e.cloud_hash{return fail("Local or cloud progress changed since preview. Refresh and confirm again.")}}
     if local.is_empty(){empty_restore_root(root)?;}
     else{if let Some(reason)=layout_conflict(&local,&m.files)?{return fail(reason)}if newer_local(&local,&m.files)?{return fail("Destination has a newer container version. Use a truly empty folder; extra versions are never removed.")}}
-    let extended_endpoint=if verify_extended{Some(crate::runner_transfer::verify_extended_restore_staged(root,&new,&m.files,&local)?)}else{None}; let lookup:BTreeMap<_,_>=cur.keys().map(|n|(n.to_lowercase(),n.clone())).collect();let mut dirs=BTreeMap::new();
+    let normalized=m.kind=="runner-normalized";
+    // A normalized archive cannot use the older generic/clean-target path.
+    // Reauthenticate the exact staged encrypted members using a verified
+    // current destination title/profile. No original runner is required.
+    let extended_endpoint=if verify_extended||normalized{Some(crate::runner_transfer::verify_extended_restore_staged(root,&new,&m.files,&local)?)}else{None};
+    let mut guarded=|first:bool|{
+        if normalized&&!matches!(crate::stats::probe_migration_processes_closed(),Ok(true)){
+            return fail("Close all game runners and launchers before restoring the converted archive.")
+        }
+        guard(first)
+    }; let lookup:BTreeMap<_,_>=cur.keys().map(|n|(n.to_lowercase(),n.clone())).collect();let mut dirs=BTreeMap::new();
     for n in cur.keys(){let p:Vec<_>=n.split('/').collect();for i in 1..p.len(){let prefix=p[..i].join("/");dirs.insert(prefix.to_lowercase(),prefix);}}
     let local_by_name:BTreeMap<_,_>=local.iter().map(|r|(r.name.as_str(),r)).collect();let mut todo=vec![];
     for(i,row)in m.files.iter().enumerate(){let mut name=lookup.get(&row.name.to_lowercase()).cloned().unwrap_or_else(||row.name.clone());
@@ -450,11 +464,11 @@ pub(crate) fn restore_archive_guard_each(root:&Path,safety:&Path,archive_path:&P
     let mut rollback_id=None;let mut safe_rows=BTreeMap::new();if !cur.is_empty(){ensure_dir(safety,true)?;distinct(root,safety)?;let(safe,_)=backup_locked(root,safety,"pre-restore",Some(&cur))?;
         rollback_id=Some(safe.id.clone());for r in safe.files{safe_rows.insert(r.name.clone(),r.sha256);}}
     let mut done:Vec<Done>=vec![];let mut made=vec![];
-    let result=(||->VaultResult<()>{guard(true)?;if let Some(ref endpoint)=extended_endpoint{crate::runner_transfer::recheck_authenticated_title(endpoint)?;}for(i,row,name,existed)in todo{guard(false)?;if digest(&new.join(i.to_string()),row.bytes,None)?!=row.sha256{return fail("Staged archive member changed before installation.")} let dest=root.join(&name);dir_track(dest.parent().ok_or_else(||VaultError("Invalid destination.".into()))?,true,Some(&mut made))?;let prior=old.join(i.to_string());
+    let result=(||->VaultResult<()>{guarded(true)?;if let Some(ref endpoint)=extended_endpoint{crate::runner_transfer::recheck_authenticated_title(endpoint)?;}for(i,row,name,existed)in todo{guarded(false)?;if digest(&new.join(i.to_string()),row.bytes,None)?!=row.sha256{return fail("Staged archive member changed before installation.")} let dest=root.join(&name);dir_track(dest.parent().ok_or_else(||VaultError("Invalid destination.".into()))?,true,Some(&mut made))?;let prior=old.join(i.to_string());
         if existed{let expected=safe_rows.get(&name).ok_or_else(||VaultError(BUSY.into()))?;if digest(&dest,MAX_FILE,cur.get(&name))?!=*expected{return fail(BUSY)};no_replace(&dest,&prior)?;}
         done.push(Done{dest:dest.clone(),saved:if existed{Some(prior.clone())}else{None},sha:row.sha256.clone(),wrote:false});
-        if existed&&digest(&prior,MAX_FILE,None)?!=safe_rows[&name]{return fail(BUSY)};guard(false)?;no_replace(&new.join(i.to_string()),&dest)?;done.last_mut().expect("just pushed").wrote=true;
-    }guard(false)?;for d in &done{if digest(&d.dest,MAX_FILE,None)?!=d.sha{return fail("The destination changed during restore.")};durable_dir(d.dest.parent().expect("file parent"))?}Ok(())})();
+        if existed&&digest(&prior,MAX_FILE,None)?!=safe_rows[&name]{return fail(BUSY)};guarded(false)?;no_replace(&new.join(i.to_string()),&dest)?;done.last_mut().expect("just pushed").wrote=true;
+    }guarded(false)?;for d in &done{if digest(&d.dest,MAX_FILE,None)?!=d.sha{return fail("The destination changed during restore.")};durable_dir(d.dest.parent().expect("file parent"))?}Ok(())})();
     if let Err(e)=result{let mut failures=false;for d in done.iter().rev(){let repaired=(||->VaultResult<()>{ensure_dir(d.dest.parent().expect("file parent"),false)?;
         if d.wrote&&fs::symlink_metadata(&d.dest).is_ok(){if digest(&d.dest,MAX_FILE,None)?!=d.sha{return fail("A restored file was subsequently changed externally.")};no_replace(&d.dest,&work.path().join(format!("rolled-back-{}",Uuid::new_v4())))?;}
         if let Some(saved)=&d.saved{if fs::symlink_metadata(saved).is_ok(){no_replace(saved,&d.dest)?}}
@@ -476,6 +490,30 @@ pub(crate) fn check_expected(status:&Value,e:&SyncExpectation)->VaultResult<()> 
 }
 fn current(dir:&Path)->VaultResult<Option<(Manifest,Stamp)>>{let mut seen=0;let rows=entries(dir,&mut seen)?;let mut present=false;for(name,_)in rows{if name==CURRENT_ARCHIVE{present=true}else if name.to_lowercase().contains("vice-city-current"){return fail("Possible cloud conflict or partial archive in the selected folder.")}}
     let p=dir.join(CURRENT_ARCHIVE);if !present{if fs::symlink_metadata(&p).is_ok(){return fail("Cloud archive appeared during inspection.")};return Ok(None)};let before=path_stamp(&p,MAX_ARCHIVE,false)?;let m=archive(&p,None,true,None)?;if path_stamp(&p,MAX_ARCHIVE,false)?!=before{return fail("Cloud archive changed while being checked.")};Ok(Some((m,before)))}
+/// Publish a separate validated normalized ZIP as the first current file.
+    /// No local game source is read, and a different existing current version
+    /// is never overwritten by the converter.
+    pub(crate) fn publish_normalized_current(vault:&Path,origin:&Path,guard:&mut dyn FnMut()->VaultResult<()>)->VaultResult<Value>{
+        let dir=local_path(vault)?;scope(&dir,"vault")?;ensure_dir(&dir,true)?;
+        let origin=local_path(origin)?;let _operation=operation(&[&dir])?;
+        let mut tmp=Builder::new().prefix(".vicevault-converted-").suffix(".part").tempfile_in(&dir)?;
+        let(mut f,stamp)=open_regular(&origin,MAX_ARCHIVE,None)?;
+        stream(&mut f,Some(&mut tmp),MAX_ARCHIVE)?;finish_regular(&origin,&f,&stamp,MAX_ARCHIVE)?;
+        tmp.as_file_mut().sync_all()?;
+        let m=crate::runner_transfer::validate_normalized_zip(tmp.path())?;
+        let dest=dir.join(CURRENT_ARCHIVE);let sha=digest(tmp.path(),MAX_ARCHIVE,None)?;
+        if let Some((old,_))=current(&dir)?{
+            if old.kind=="runner-normalized"&&digest(&dest,MAX_ARCHIVE,None)?==sha{
+                return Ok(json!({"action":"unchanged","cloud":summary(&old.files,Some(&old.created_at)),"sourceRunnerRequired":false}))
+            }
+            return fail("A different cloud archive already exists. Nothing was replaced. Keep both versions and use the explicit synchronization conflict workflow after restore.")
+        }
+        guard()?;if current(&dir)?.is_some(){return fail("A different cloud archive appeared. Nothing was replaced.")}
+        publish_tmp(tmp,&dest,false)?;durable_dir(&dir)?;
+        let (verified,_)=current(&dir)?.ok_or_else(||VaultError("Converted archive could not be verified.".into()))?;
+        if digest(&dest,MAX_ARCHIVE,None)?!=sha||verified.files!=m.files{return fail("Published archive differs; keep the local converted ZIP.")}
+        Ok(json!({"action":"pushed-archive","cloud":summary(&verified.files,Some(&verified.created_at)),"sourceRunnerRequired":false}))
+    }
 fn inspect_sync(root:&Path,dir:&Path)->VaultResult<(Value,Vec<Row>,Option<(Manifest,Stamp)>)>{ensure_dir(root,false)?;ensure_dir(dir,false)?;distinct(root,dir)?;let local=local_manifest(root)?;let remote=current(dir)?;let mut status=sync_status_rows(&local,remote.as_ref().map(|v|&v.0))?;validate_pull_status(root,&mut status,remote.as_ref().map(|v|&v.0));Ok((status,local,remote))}
 pub fn cloud_status(save:&Path,cloud:&Path)->Value{match pair(save,cloud,false).and_then(|(a,b)|inspect_sync(&a,&b).map(|v|v.0)){Ok(v)=>v,Err(e)=>blocked(e.0)}}
 pub(crate) fn check_push(status:&Value,e:&SyncExpectation,b:&SyncBaseline,confirm:bool,remote:bool)->VaultResult<()> {check_expected(status,e)?;if status["canPush"]!=true{return fail(status["reason"].as_str().unwrap_or("No local progress to synchronize."))}

@@ -49,6 +49,8 @@ const POSTS: &[&str] = &[
     "runner-preflight",
     "runner-transfer",
     "runner-backup",
+    "runner-convert",
+    "runner-publish",
 ];
 
 pub type ApiResult = Result<Value, ApiError>;

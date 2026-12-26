@@ -1,0 +1,94 @@
+name: Package 0.8.8 unconfigured preview
+on:
+  push:
+    tags: ["0.8.8-preview"]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    outputs:
+      sha256: ${{ steps.verified.outputs.sha256 }}
+      size: ${{ steps.verified.outputs.size }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Pinned Rust and source manifest
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --target x86_64-pc-windows-msvc
+          rustup override set 1.100.1
+          $bad = @(Get-Content SOURCE-MANIFEST.sha256 | ForEach-Object {
+            $a = $_ -split '  ',2
+            if ((Get-FileHash -LiteralPath $a[1] -Algorithm SHA256).Hash -ne $a[0]) { $a[1] }
+          })
+          if ($bad.Count) { throw ('Source manifest failed: ' + ($bad -join ', ')) }
+          node --check web/app.js
+          if ($LASTEXITCODE -ne 0) { throw 'JavaScript syntax failed' }
+      - name: Test without live account data
+        run: cargo test --locked --target x86_64-pc-windows-msvc
+      - name: Synthetic converter and runner wizard UI
+        run: python scripts/smoke_runner_ui.py
+      - name: Collect exact pinned target dependency and native SDK notices
+        run: python scripts/collect_notices.py
+      - name: Build intentionally unconfigured preview
+        shell: pwsh
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          Remove-Item Env:VAULT_GOOGLE_DESKTOP_CLIENT_SECRET -ErrorAction SilentlyContinue
+          cargo build --locked --release --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Release compilation failed' }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item 'target/x86_64-pc-windows-msvc/release/vice-city-save-vault.exe' 'dist/Vice-City-Save-Vault.exe'
+      - name: Verify the exact EXE, notices, local transfer and shutdown
+        id: verified
+        shell: pwsh
+        run: |
+          $bin = 'dist/Vice-City-Save-Vault.exe'
+          python scripts/verify_windows_exe.py $bin
+          if ($LASTEXITCODE -ne 0) { throw 'Single EXE verification failed' }
+          python scripts/smoke_distribution.py $bin --licenses build-notices.txt --development
+          if ($LASTEXITCODE -ne 0) { throw 'Artifact smoke test failed' }
+          python scripts/smoke_fresh_restore.py $bin
+          if ($LASTEXITCODE -ne 0) { throw 'Fresh restore regression failed' }
+          $sha = (Get-FileHash -LiteralPath $bin -Algorithm SHA256).Hash.ToLowerInvariant()
+          $size = (Get-Item -LiteralPath $bin).Length
+          "sha256=$sha" >> $env:GITHUB_OUTPUT
+          "size=$size" >> $env:GITHUB_OUTPUT
+          "SHA-256: $sha; bytes: $size" >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          path: dist/Vice-City-Save-Vault.exe
+          archive: false
+          if-no-files-found: error
+  draft-release:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: Vice-City-Save-Vault.exe
+          path: dist
+      - name: Create reviewed draft prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          EXPECTED_SHA256: ${{ needs.package.outputs.sha256 }}
+          EXPECTED_SIZE: ${{ needs.package.outputs.size }}
+        run: |
+          [[ "$TAG" == "0.8.8-preview" && "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ && "$EXPECTED_SIZE" =~ ^[0-9]+$ ]]
+          printf '%s  %s\n' "$EXPECTED_SHA256" "dist/Vice-City-Save-Vault.exe" | sha256sum --check
+          [[ "$(stat -c '%s' dist/Vice-City-Save-Vault.exe)" == "$EXPECTED_SIZE" ]]
+          cp docs/release-notes-v0.8.8-preview.md /tmp/notes.md
+          printf '\nSHA-256: `%s` · Size: %s bytes\n' "$EXPECTED_SHA256" "$EXPECTED_SIZE" >> /tmp/notes.md
+          gh release create --verify-tag --draft --prerelease --title "Vice City Save Vault 0.8.8 Preview" --notes-file /tmp/notes.md "$TAG" dist/Vice-City-Save-Vault.exe

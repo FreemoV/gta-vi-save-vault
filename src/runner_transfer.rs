@@ -1,5 +1,5 @@
 //! Explicit, local-only migration between independently discovered runner roots.
-//! No conversion, title/profile rebinding, storage changes or auto-installation.
+//! Archive normalization only reconstructs verified count metadata. No title/profile rebinding, storage changes or auto-installation.
 //! A four-file native layout is currently required (the existing vault contract).
 //! The XGameSave manifest facts are cross-checked against the local supported
 //! Vodka data layout and publicly documented length-prefixed name fields.
@@ -317,8 +317,8 @@ fn verify_restore_views(src:&FileView,dst:&FileView)->VaultResult<()> {
 // Standard Vault archives only accept the four-file contract and reject this
 // manifest format; users can keep the original encrypted bytes safely.
 fn three_rows(source:&RunnerEndpoint,root:&Path)->VaultResult<Vec<Row>>{
-    if source.runner_id!="victory-family"{
-        return v::fail("Three-file preservation is only enabled for the detected VIctory-family root.")
+    if crate::runner_discovery::preservation_family(&source.runner_id).is_none()&&source.runner_id!="archive-normalized-legacy"{
+        return v::fail("Three-file preservation requires a recognized native runner or a validated archive.")
     }
     let rows=v::local_manifest_three(root)?;
     validate_native_view_mode(&FileView{root,rows:&rows,staged:false},true)?;
@@ -334,7 +334,8 @@ fn preserve_three(source:&RunnerEndpoint,root:&Path,dir:&Path,guard:&mut dyn FnM
     let created=v::utc();
     let manifest=json!({
         "format":"vice-city-save-vault-runner-preservation","version":1,"id":id,
-        "createdAt":created,"runnerFamily":"victory","preservationOnly":true,"files":rows
+        "createdAt":created,"runnerFamily":crate::runner_discovery::preservation_family(&source.runner_id).unwrap_or("archive"),
+        "runnerId":source.runner_id,"preservationOnly":true,"files":rows
     });
     let encoded=serde_json::to_vec(&manifest)?;
     if encoded.len()as u64>v::MAX_MANIFEST{return v::fail("Preservation manifest exceeds the supported size.")}
@@ -384,6 +385,138 @@ fn preserve_three(source:&RunnerEndpoint,root:&Path,dir:&Path,guard:&mut dyn FnM
         "files":rows.len(),"bytes":rows.iter().map(|r|r.bytes).sum::<u64>(),"unchanged":false,"preservationOnly":true}))
 }
 
+// Strict reader for our own preservation archives. The legacy 0.8.7
+// manifest has no runnerId; do not read arbitrary ZIPs as native progress.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields,rename_all="camelCase")]
+struct PreservationManifest {
+    format:String,version:u32,id:String,created_at:String,runner_family:String,
+    #[serde(default)] runner_id:Option<String>,
+    preservation_only:bool,files:Vec<Row>,
+}
+fn read_preserved_archive(path:&Path,stage:&Path)->VaultResult<Vec<Row>>{
+    use std::{fs::OpenOptions,io::Write};
+    let (mut f,stamp)=v::open_regular(path,v::MAX_ARCHIVE,None)?;
+    let mut members=v::zip_preflight(&mut f)?;
+    let mut zip=zip::ZipArchive::new(f)?;
+    let len=members.remove("manifest.json").ok_or_else(||VaultError("Missing preservation manifest.".into()))?;
+    let mut raw=Vec::new();zip.by_name("manifest.json")?.take(v::MAX_MANIFEST+1).read_to_end(&mut raw)?;
+    if raw.len()as u64!=len{return v::fail("Preservation manifest length mismatch.")}
+    let m:PreservationManifest=serde_json::from_slice(&raw)?;
+    let id=m.id.strip_prefix("runner-preservation-");
+    if m.format!="vice-city-save-vault-runner-preservation"||m.version!=1||!m.preservation_only||
+        id.is_none_or(|s|s.len()!=32||!s.bytes().all(|b|b.is_ascii_hexdigit()))||
+        !matches!(m.runner_family.as_str(),"victory"|"vodka"|"larp"|"kovak"|"unknown"|"archive")||
+        (m.runner_id.is_none()&&m.runner_family!="victory")||
+        m.runner_id.as_deref().is_some_and(|id|crate::runner_discovery::preservation_family(id)
+            .or((id=="archive-normalized-legacy").then_some("archive"))!=Some(m.runner_family.as_str()))||
+        m.files.is_empty()||m.files.len()>v::MAX_FILES||zip.len()!=m.files.len()+1||members.len()!=m.files.len(){
+        return v::fail("Unsupported or inconsistent preservation manifest.")
+    }
+    v::ts(&m.created_at)?;
+    if v::validate_three_set(m.files.iter().map(|r|r.name.as_str()))?!=Some(Family::Native){
+        return v::fail("Preservation archive does not hold a complete three-member native tree.")
+    }
+    let mut total=0u64;
+    for (i,row) in m.files.iter().enumerate(){
+        total=total.checked_add(row.bytes).ok_or_else(||VaultError("Excessive expanded preservation archive.".into()))?;
+        if total>v::MAX_TOTAL||row.bytes>v::MAX_FILE||!v::valid_hash(&row.sha256){
+            return v::fail("Oversized or invalid preservation member.")
+        }
+        let time:std::time::SystemTime=v::ts(&row.modified_at)?.into();
+        let key=format!("data/{}",row.name);
+        if members.remove(&key)!=Some(row.bytes){return v::fail("Preservation ZIP member mismatch.")}
+        let mut member=zip.by_name(&key)?;
+        if member.is_dir()||member.name()!=key||member.size()!=row.bytes{return v::fail("Unexpected preservation ZIP member.")}
+        let mut sink=OpenOptions::new().write(true).create_new(true).open(stage.join(i.to_string()))?;
+        let (n,digest)=v::stream(&mut member,Some(&mut sink),row.bytes)?;
+        if n!=row.bytes||digest!=row.sha256{return v::fail("Preservation archive member integrity check failed.")}
+        sink.flush()?;sink.set_times(std::fs::FileTimes::new().set_modified(time))?;sink.sync_all()?;
+    }
+    if !members.is_empty(){return v::fail("Unexpected preservation ZIP contents.")}
+    let f=zip.into_inner();v::finish_regular(path,&f,&stamp,v::MAX_ARCHIVE)?;
+    validate_native_view_mode(&FileView{root:stage,rows:&m.files,staged:true},true)?;
+    Ok(m.files)
+}
+pub(crate) fn validate_normalized_zip(path:&Path)->VaultResult<v::Manifest>{
+    let staged=tempfile::Builder::new().prefix(".vicevault-normalized-check-").tempdir()?;
+    let m=v::archive(path,None,true,Some(staged.path()))?;
+    if m.kind!="runner-normalized"{return v::fail("Choose a converted four-member Vault archive.")}
+    validate_native_view(&FileView{root:staged.path(),rows:&m.files,staged:true})?;
+    Ok(m)
+}
+/// Convert a user-chosen immutable Vault ZIP into a new ZIP, never a game
+/// install. A valid 3-member manifest names exactly two numbered blobs;
+/// Continued's complete_manifest checks the optional u32 LE count. LMB's
+/// reader derives the list from the manifest. Leave all game bytes, names,
+/// profile identities, and revision numbers unchanged.
+pub fn convert_archive(origin:&Path,out:&Path,to_four:bool)->VaultResult<Value>{
+    use std::{fs,fs::OpenOptions,io::Write};
+    let origin=v::local_path(origin)?;
+    if !origin.extension().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("zip")){
+        return v::fail("Choose a Save Vault ZIP.")
+    }
+    let destination=v::local_path(out)?;v::scope(&destination,"converted archive")?;
+    v::ensure_dir(&destination,true)?;
+    let _operation=v::operation(&[&destination])?;
+    // Separate disposable stages, so a failed existing-format extraction
+    // can't contaminate a different archive parser.
+    let standard=tempfile::Builder::new().prefix(".vicevault-convert-input-").tempdir()?;
+    let preserved=tempfile::Builder::new().prefix(".vicevault-convert-legacy-").tempdir()?;
+    let (rows,root,three)=if let Ok(m)=v::archive(&origin,None,true,Some(standard.path())){
+        (m.files,standard.path(),false)
+    }else{
+        (read_preserved_archive(&origin,preserved.path())?,preserved.path(),true)
+    };
+    let source=FileView{root,rows:&rows,staged:true};
+    let shape=validate_native_view_mode(&source,three)?;
+    if to_four==!three{
+        return v::fail("The archive already uses the chosen layout. Keep the original ZIP.")
+    }
+    let staged=tempfile::Builder::new().prefix(".vicevault-convert-").tempdir()?;
+    let tree=staged.path().join("saves");v::ensure_dir(&tree,true)?;
+    for row in &rows{
+        if !to_four&&row.name.ends_with("/blobs"){continue}
+        let path=tree.join(&row.name);
+        let parent=path.parent().ok_or_else(||VaultError("Invalid archive path.".into()))?;
+        v::ensure_dir(parent,true)?;
+        let mut file=OpenOptions::new().write(true).create_new(true).open(&path)?;
+        let bytes=source.read(row,v::MAX_FILE)?;
+        file.write_all(&bytes)?;
+        let time:std::time::SystemTime=v::ts(&row.modified_at)?.into();
+        file.set_times(fs::FileTimes::new().set_modified(time))?;file.sync_all()?;
+        // The strict manifest has already proved exactly 0 and 1, in
+        // their required order. Synthesize only this freely derived count.
+        if to_four&&row.name.ends_with("/manifest"){
+            let mut count=OpenOptions::new().write(true).create_new(true).open(parent.join("blobs"))?;
+            count.write_all(&2u32.to_le_bytes())?;count.set_times(fs::FileTimes::new().set_modified(time))?;count.sync_all()?;
+        }
+    }
+    let converted=if to_four{v::local_manifest(&tree)?}else{v::local_manifest_three(&tree)?};
+    let converted_shape=validate_native_view_mode(&FileView{root:&tree,rows:&converted,staged:false},!to_four)?;
+    let common=|r:&[Row]|->BTreeMap<String,(u64,String)>{
+        r.iter().filter(|x|!x.name.ends_with("/blobs")).map(|x|(x.name.clone(),(x.bytes,x.sha256.clone()))).collect()
+    };
+    if shape!=converted_shape||common(&rows)!=common(&converted)||converted.len()==rows.len(){
+        return v::fail("Normalization changed game data or profile identity.")
+    }
+    source.verify_layout(three)?;
+    let mut result=if to_four{
+        let (tmp,m)=v::built_archive(&tree,&destination,"runner-normalized",None)?;
+        let check=v::archive(tmp.path(),Some(&m.id),true,None)?;
+        if m.files!=check.files||common(&converted)!=common(&m.files){return v::fail("Converted ZIP failed verification.")}
+        let path=destination.join(format!("{}.zip",m.id));v::publish_tmp(tmp,&path,false)?;v::durable_dir(&destination)?;
+        let mut r=v::snapshot_info(&m);r["archivePath"]=json!(path);r["preservationOnly"]=json!(false);r
+    }else{
+        let endpoint=RunnerEndpoint{runner_id:"archive-normalized-legacy".into(),save_root:tree.clone(),title_image:None};
+        preserve_three(&endpoint,&tree,&destination,&mut ||Ok(()))?
+    };
+    result["converted"]=json!(true);result["sourceLayout"]=json!(if three{"three"}else{"four"});
+    result["targetLayout"]=json!(if to_four{"four"}else{"three"});
+    result["gameBytesUnchanged"]=json!(true);result["actualGameLoadVerified"]=json!(false);
+    result["profileIdentityUnchanged"]=json!(true);result["titleAuthenticationRequired"]=json!(true);
+    Ok(result)
+}
 fn inspect_with(source:&RunnerEndpoint,destination:&RunnerEndpoint,proof:&VerifyProof)->VaultResult<Inspection>{
     let s=v::local_path(&source.save_root)?;
     let d=v::local_path(&destination.save_root)?;
@@ -399,7 +532,7 @@ fn inspect_with(source:&RunnerEndpoint,destination:&RunnerEndpoint,proof:&Verify
         Ok(r)=>r,
         Err(e)=>{
             if let Ok(rows)=three_rows(source,&s){
-                let mut value=block("unknown","source_preservation_only","The verified three-file VIctory-family save can be preserved byte-for-byte in a local ZIP. This preservation-only archive is not importable or eligible for direct runner transfer or cloud restore.",true,&rows,&[]);
+                let mut value=block("unknown","source_preservation_only","The verified three-file native tree can be preserved byte-for-byte in a local ZIP. This raw archive is not a normal restore; convert a separate copy to the verified four-member archive format first.",true,&rows,&[]);
                 value["preservationOnly"]=json!(true);
                 return Ok(Inspection{source:s,destination:d,source_rows:rows,destination_rows:vec![],value})
             }
@@ -555,7 +688,7 @@ pub fn transfer(source:&RunnerEndpoint,destination:&RunnerEndpoint,safety:&Path,
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::fs;
     const P:&str="1234567890abcdef/11111111-2222-4333-8444-555555555555";
@@ -676,6 +809,106 @@ mod tests {
         let mut raw=fs::read(&path).unwrap();raw[HEADER_SIZE]^=1;fs::write(&path,raw).unwrap();
         assert!(verify_restore_views(&src,&dst).is_err());
         assert_eq!(v::local_manifest(&d.save_root).unwrap(),local);
+    }
+    #[test]fn continued_cloud_archive_retains_bytes_and_profile_gate(){
+        let t=tempfile::tempdir().unwrap();
+        let source=endpoint(t.path(),"vodka");
+        let target=endpoint(t.path(),"vodka-continued");
+        slot(&source,P,"SARC0015",2,4);slot(&target,P,"SARC0015",1,5);
+        let original=v::local_manifest(&source.save_root).unwrap();
+        let local=v::local_manifest(&target.save_root).unwrap();
+        let cloud=t.path().join("mock-cloud");let mut guard=||Ok(());
+        let published=backup_source(&source,&cloud,&mut guard).unwrap();
+        let staged=tempfile::tempdir().unwrap();
+        let archive=v::archive(Path::new(published["archivePath"].as_str().unwrap()),published["id"].as_str(),true,Some(staged.path())).unwrap();
+        assert_eq!(archive.files,original);
+        let incoming=FileView{root:staged.path(),rows:&archive.files,staged:true};
+        let destination=FileView{root:&target.save_root,rows:&local,staged:false};
+        assert!(verify_restore_views(&incoming,&destination).is_ok());
+        // Unknown/unsupported actual title image never passes authentication.
+        assert!(verify_extended_restore_staged(&target.save_root,staged.path(),&archive.files,&local).is_err());
+        assert_eq!(preflight(&source,&target).unwrap()["code"],"build_unverified");
+        let foreign=endpoint(t.path(),"vodka-continued-foreign");
+        slot(&foreign,P2,"SARC0015",1,5);
+        let rows=v::local_manifest(&foreign.save_root).unwrap();
+        assert!(verify_restore_views(&incoming,&FileView{root:&foreign.save_root,rows:&rows,staged:false}).is_err());
+        assert_eq!(v::local_manifest(&source.save_root).unwrap(),original);
+        assert_eq!(v::local_manifest(&target.save_root).unwrap(),local);
+    }
+    pub(crate) fn make_normalized_fixture(base:&Path,fill:u8)->PathBuf{
+        let source_root=base.join(format!("legacy{fill}"));
+        let source=endpoint(&source_root,"victory-family");
+        let p=slot(&source,P,"SARC0015",2,fill);
+        fs::remove_file(p.join("blobs")).unwrap();
+        let raw=backup_source(&source,&base.join("raw"),&mut ||Ok(())).unwrap();
+        let archive=PathBuf::from(raw["archivePath"].as_str().unwrap());
+        // Remove ONLY the disposable fixture, proving the ZIP alone suffices.
+        fs::remove_dir_all(&source_root).unwrap();
+        let result=convert_archive(&archive,&base.join("normalized"),true).unwrap();
+        PathBuf::from(result["archivePath"].as_str().unwrap())
+    }
+    #[test]fn offline_zip_conversion_roundtrip_and_cloud_archive_is_self_contained(){
+        let t=tempfile::tempdir().unwrap();
+        let source=endpoint(t.path(),"darner-family");
+        let p=slot(&source,P,"SARC0015",2,4);fs::remove_file(p.join("blobs")).unwrap();
+        let before=v::local_manifest_three(&source.save_root).unwrap();
+        let raw=backup_source(&source,&t.path().join("raw"),&mut ||Ok(())).unwrap();
+        let input=PathBuf::from(raw["archivePath"].as_str().unwrap());let input_sha=v::digest(&input,v::MAX_ARCHIVE,None).unwrap();
+        fs::remove_dir_all(&source.save_root).unwrap();assert!(!source.save_root.exists());
+        let converted=convert_archive(&input,&t.path().join("normalized"),true).unwrap();
+        assert_eq!(converted["gameBytesUnchanged"],true);assert_eq!(converted["profileIdentityUnchanged"],true);
+        assert_eq!(converted["actualGameLoadVerified"],false);
+        let four=PathBuf::from(converted["archivePath"].as_str().unwrap());
+        let m=validate_normalized_zip(&four).unwrap();assert_eq!(m.files.len(),4);
+        for row in &before{assert!(m.files.iter().any(|r|r.name==row.name&&r.sha256==row.sha256&&r.bytes==row.bytes));}
+        let count=m.files.iter().find(|r|r.name.ends_with("/blobs")).unwrap();
+        assert_eq!(count.sha256,v::hex(&Sha256::digest(2u32.to_le_bytes())));
+        assert_eq!(v::digest(&input,v::MAX_ARCHIVE,None).unwrap(),input_sha);
+        let cloud=t.path().join("mock-cloud");
+        assert_eq!(v::publish_normalized_current(&cloud,&four,&mut ||Ok(())).unwrap()["action"],"pushed-archive");
+        assert_eq!(v::publish_normalized_current(&cloud,&four,&mut ||Ok(())).unwrap()["action"],"unchanged");
+        let cloud_zip=cloud.join(v::CURRENT_ARCHIVE);
+        let cloud_sha=v::digest(&cloud_zip,v::MAX_ARCHIVE,None).unwrap();
+        let other=make_normalized_fixture(t.path(),7);
+        assert!(v::publish_normalized_current(&cloud,&other,&mut ||Ok(())).is_err());
+        assert_eq!(v::digest(&cloud_zip,v::MAX_ARCHIVE,None).unwrap(),cloud_sha);
+        // Original archive and source runner are now gone apart from this
+        // cloud copy. The target checks use only its own initialized profile.
+        fs::remove_file(input).unwrap();fs::remove_file(&four).unwrap();
+        let stage=tempfile::tempdir().unwrap();let pulled=v::archive(&cloud_zip,None,true,Some(stage.path())).unwrap();
+        let target=endpoint(t.path(),"vodka-continued");slot(&target,P,"SARC0015",1,5);
+        let local=v::local_manifest(&target.save_root).unwrap();
+        let view=FileView{root:stage.path(),rows:&pulled.files,staged:true};
+        assert!(verify_restore_views(&view,&FileView{root:&target.save_root,rows:&local,staged:false}).is_ok());
+        // No real title/game on this test PC: real install refuses, no changes.
+        assert!(v::restore_archive(&target.save_root,&t.path().join("recovery"),&cloud_zip,None,None,None).is_err());
+        assert_eq!(v::local_manifest(&target.save_root).unwrap(),local);
+        let empty=endpoint(t.path(),"new-empty");
+        let mut status=v::sync_status_rows(&[],Some(&pulled)).unwrap();
+        v::validate_pull_status(&empty.save_root,&mut status,Some(&pulled));
+        assert_eq!(status["canPull"],false);assert!(status["reason"].as_str().unwrap().contains("Initialize"));
+        // 4 -> 3 derives nothing and discards only the proven count file.
+        let legacy=convert_archive(&cloud_zip,&t.path().join("legacy-export"),false).unwrap();
+        assert_eq!(legacy["preservationOnly"],true);
+        let path=Path::new(legacy["archivePath"].as_str().unwrap());
+        let legacy_stage=tempfile::tempdir().unwrap();
+        let restored=read_preserved_archive(path,legacy_stage.path()).unwrap();
+        assert_eq!(restored.len(),before.len());for row in before{assert!(restored.iter().any(|r|r.name==row.name&&r.sha256==row.sha256&&r.bytes==row.bytes))}
+        assert!(v::archive(path,None,true,None).is_err());
+        assert!(convert_archive(&cloud_zip,&t.path().join("same-layout"),true).is_err());
+        assert_eq!(v::digest(&cloud_zip,v::MAX_ARCHIVE,None).unwrap(),cloud_sha);
+    }
+    #[test]fn archive_converter_refuses_wrong_count_and_tampered_zip(){
+        let t=tempfile::tempdir().unwrap();let src=endpoint(t.path(),"vodka");
+        let path=slot(&src,P,"SARC0015",2,4);
+        fs::write(path.join("blobs"),3u32.to_le_bytes()).unwrap();
+        let bad=backup_source(&src,&t.path().join("raw-four"),&mut ||Ok(())).unwrap();
+        let out=t.path().join("out");
+        assert!(convert_archive(Path::new(bad["archivePath"].as_str().unwrap()),&out,false).is_err());
+        assert!(fs::read_dir(&out).unwrap().next().is_none());
+        let normal=make_normalized_fixture(t.path(),8);
+        let mut bytes=fs::read(&normal).unwrap();bytes.truncate(bytes.len()-1);let truncated=t.path().join("truncated.zip");fs::write(&truncated,bytes).unwrap();
+        assert!(convert_archive(&truncated,&out,false).is_err());assert!(fs::read_dir(&out).unwrap().next().is_none());
     }
     #[test]fn failed_authentication_is_backup_only(){
         let (_t,s,d,_)=setup();slot(&s,P,"SARC0015",2,4);slot(&d,P,"SARC0015",1,5);
