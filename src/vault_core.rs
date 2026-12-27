@@ -252,6 +252,9 @@ pub(crate) fn scan_three(root:&Path)->VaultResult<BTreeMap<String,Stamp>>{
     scan_layout(root,true)
 }
 fn scan_layout(root:&Path,three:bool)->VaultResult<BTreeMap<String,Stamp>> {
+    // A runner can create its exact account/title directory pair before its
+    // first actual save. This is a restore destination, not a source.
+    if !three&&empty_restore_profile(root).is_ok_and(|p|p.is_some()){return Ok(BTreeMap::new())}
     let(mut seen,mut total)=(0,0);let mut out=BTreeMap::new();let rows=entries(root,&mut seen)?;let native=rows.iter().any(|(n,_)|any_hex(n,16));
     for (name,m) in rows{if native{if matches!(name.as_str(),"desktop.ini"|".DS_Store"|"Thumbs.db"){continue}
         if !any_hex(&name,16)|| !m.is_dir()||special(&m){return fail("Unexpected entry in game save root. Select only the saves directory.")};inside(root,&name,1,&mut seen,&mut total,&mut out)?}
@@ -283,7 +286,7 @@ fn latest(rows:&[Row])->String { rows.iter().filter_map(|r|ts(&r.modified_at).ok
 pub(crate) fn summary(rows:&[Row],created:Option<&str>)->Value{if rows.is_empty(){Value::Null}else{let t=latest(rows);json!({"hash":content_hash(rows),"createdAt":created.unwrap_or(&t),"latestSaveAt":t,"files":rows.len(),"bytes":rows.iter().map(|r|r.bytes).sum::<u64>()})}}
 pub(crate) fn local_manifest(root:&Path)->VaultResult<Vec<Row>> {
     let before=scan(root)?;
-    if before.is_empty(){if fs::read_dir(root)?.next().is_some(){return fail("No supported saves in a nonempty folder. Select a matching save root or a truly empty folder.")};return Ok(vec![])}
+    if before.is_empty(){empty_restore_profile(root)?;return Ok(vec![])}
     let mut rows=Vec::new();for(name,st)in &before{rows.push(Row{name:name.clone(),bytes:st.size,modified_at:utc_time(st.modified),sha256:digest(&root.join(name),MAX_FILE,Some(st))?})}
     verify_source(root,&before,&rows)?;Ok(rows)
 }
@@ -298,7 +301,9 @@ fn verify_source(root:&Path,before:&BTreeMap<String,Stamp>,rows:&[Row])->VaultRe
 
 fn le16(b:&[u8],i:usize)->u16{u16::from_le_bytes([b[i],b[i+1]])}
 fn le32(b:&[u8],i:usize)->u32{u32::from_le_bytes(b[i..i+4].try_into().expect("bounded header"))}
-pub(crate) fn zip_preflight(f:&mut File)->VaultResult<BTreeMap<String,u64>> {
+pub(crate) fn zip_preflight(f:&mut File)->VaultResult<BTreeMap<String,u64>> {zip_preflight_mode(f,false)}
+pub(crate) fn launcher_zip_preflight(f:&mut File)->VaultResult<BTreeMap<String,u64>> {zip_preflight_mode(f,true)}
+fn zip_preflight_mode(f:&mut File,launcher:bool)->VaultResult<BTreeMap<String,u64>> {
     let len=f.metadata()?.len();if len<22||len>MAX_ARCHIVE{return fail("Truncated or oversized snapshot ZIP.")}
     f.seek(SeekFrom::End(-22))?;let mut end=[0u8;22];f.read_exact(&mut end)?;
     let count=le16(&end,10)as usize;let size=le32(&end,12)as u64;let start=le32(&end,16)as u64;
@@ -309,7 +314,9 @@ pub(crate) fn zip_preflight(f:&mut File)->VaultResult<BTreeMap<String,u64>> {
         let attr=le32(h,38);let typ=(attr>>16)&0o170000;let finish=pos+46+name_len+extra+comment;
         if finish>dir.len()||name_len==0||flags&1!=0||!matches!(method,0|8)||!matches!(typ,0|0o100000)||attr&0x400!=0||le32(h,42)as u64>=start{return fail("Unsafe ZIP entry.")}
         let name=std::str::from_utf8(&dir[pos+46..pos+46+name_len]).map_err(|_|VaultError("Unsupported ZIP member name.".into()))?;
-        if name!="manifest.json"&&!name.strip_prefix("data/").is_some_and(|n|shape(n).is_some()) {return fail("Unexpected ZIP member.")}
+        if launcher{
+            if !name.strip_prefix("saves/").is_some_and(|n|shape(n)==Some(Family::Native)){return fail("Unexpected launcher backup member.")}
+        }else if name!="manifest.json"&&!name.strip_prefix("data/").is_some_and(|n|shape(n).is_some()) {return fail("Unexpected ZIP member.")}
         if expanded>if name=="manifest.json"{MAX_MANIFEST}else{MAX_FILE}||out.insert(name.to_string(),expanded).is_some(){return fail("Oversized or duplicate ZIP member.")}
         pos=finish;
     }
@@ -398,27 +405,45 @@ fn check_restore_family(native_target:bool,files:&[Row])->VaultResult<()> {
     }
     Ok(())
 }
-pub(crate) fn empty_restore_root(root:&Path)->VaultResult<()> {
-    // Match the exact transaction boundary check in status; an unknown
-    // file/directory is not an empty game profile. Ignore only ordinary
-    // filesystem metadata files, not links/reparse objects using that name.
-    let mut seen=0;
+/// Empty root or one exact ordinary native account/GUID pair with no saves.
+/// No guessed identities, multiple profiles, partial containers, or files.
+pub(crate) fn empty_restore_profile(root:&Path)->VaultResult<Option<String>> {
+    let bad="Restore to a matching save root or a truly empty folder.";
+    let mut seen=0;let mut profile=None;
     for (n,m) in entries(root,&mut seen)? {
-        if !matches!(n.as_str(),"desktop.ini"|".DS_Store"|"Thumbs.db")||!m.is_file()||special(&m){
-            return fail("Restore to a matching save root or a truly empty folder.")
+        if matches!(n.as_str(),"desktop.ini"|".DS_Store"|"Thumbs.db")&&m.is_file()&&!special(&m){continue}
+        if profile.is_some()||!any_hex(&n,16)||!m.is_dir()||special(&m){return fail(bad)}
+        let children=entries(&root.join(&n),&mut seen)?;
+        if children.len()!=1{return fail(bad)}
+        let (g,meta)=&children[0];
+        if !guid(g)||!meta.is_dir()||special(meta)||!entries(&root.join(&n).join(g),&mut seen)?.is_empty(){return fail(bad)}
+        profile=Some(format!("{n}/{g}"));
+    }
+    Ok(profile)
+}
+pub(crate) fn empty_restore_root(root:&Path)->VaultResult<()> {empty_restore_profile(root).map(|_|())}
+pub(crate) fn match_empty_restore_profile(root:&Path,files:&[Row])->VaultResult<Option<String>> {
+    let profile=empty_restore_profile(root)?;
+    if let Some(ref p)=profile {
+        if validate_set(files.iter().map(|r|r.name.as_str()))?!=Some(Family::Native)
+            ||files.iter().any(|r|!r.name.split('/').take(2).collect::<Vec<_>>().join("/").eq_ignore_ascii_case(p)){
+            return fail("Cloud archive and initialized destination profile identities differ. No files were replaced.")
         }
     }
-    Ok(())
+    Ok(profile)
 }
 pub(crate) fn validate_pull_status(root:&Path,status:&mut Value,cloud:Option<&Manifest>){
     if status["state"]!="cloud_only"{return}
-    let checked=empty_restore_root(root).and_then(|_|{
-        if cloud.is_some_and(|m|m.kind=="runner-normalized"){
-            return fail("Initialize the destination runner and create one matching profile save. The converted archive itself is self-contained.")
-        }
-        if let Some(m)=cloud{check_restore_family(crate::stats::watch_source_path(root),&m.files)?}
+    let checked=(||->VaultResult<()>{
+        if let Some(m)=cloud{
+            let profile=match_empty_restore_profile(root,&m.files)?;
+            if (m.kind=="runner-normalized"||crate::runner_discovery::is_extended_path(root))&&profile.is_none(){
+                return fail("Initialize the destination runner with the matching profile. No story save is required once its profile directories exist.")
+            }
+            check_restore_family(crate::stats::watch_source_path(root),&m.files)?;
+        }else{empty_restore_root(root)?;}
         Ok(())
-    });
+    })();
     if let Err(e)=checked{
         status["state"]=json!("blocked");status["reason"]=json!(e.0);
         status["canPull"]=json!(false);status["canPush"]=json!(false);
@@ -441,8 +466,8 @@ pub(crate) fn restore_archive_guard_each(root:&Path,safety:&Path,archive_path:&P
     ensure_dir(root,false)?;let parent=root.parent().ok_or_else(||VaultError(FOCUS.into()))?;let work=Builder::new().prefix(".vicevault-restore-").tempdir_in(parent)?;let new=work.path().join("new");let old=work.path().join("old");ensure_dir(&new,true)?;ensure_dir(&old,true)?;
     let m=archive(archive_path,ident,true,Some(&new))?;check_restore_family(crate::stats::watch_source_path(root),&m.files)?;let cur=scan(root)?;let local=if expected.is_some(){local_manifest(root)?}else{rows_from_scan(root,&cur)?};
     if let Some(e)=expected{if optional_hash(&local)!=e.local_hash||Some(content_hash(&m.files))!=e.cloud_hash{return fail("Local or cloud progress changed since preview. Refresh and confirm again.")}}
-    if local.is_empty(){empty_restore_root(root)?;}
-    else{if let Some(reason)=layout_conflict(&local,&m.files)?{return fail(reason)}if newer_local(&local,&m.files)?{return fail("Destination has a newer container version. Use a truly empty folder; extra versions are never removed.")}}
+    let empty_profile=if local.is_empty(){Some(match_empty_restore_profile(root,&m.files)?)}
+    else{if let Some(reason)=layout_conflict(&local,&m.files)?{return fail(reason)}if newer_local(&local,&m.files)?{return fail("Destination has a newer container version. Use a truly empty folder; extra versions are never removed.")}None};
     let normalized=m.kind=="runner-normalized";
     // A normalized archive cannot use the older generic/clean-target path.
     // Reauthenticate the exact staged encrypted members using a verified
@@ -455,6 +480,11 @@ pub(crate) fn restore_archive_guard_each(root:&Path,safety:&Path,archive_path:&P
         guard(first)
     }; let lookup:BTreeMap<_,_>=cur.keys().map(|n|(n.to_lowercase(),n.clone())).collect();let mut dirs=BTreeMap::new();
     for n in cur.keys(){let p:Vec<_>=n.split('/').collect();for i in 1..p.len(){let prefix=p[..i].join("/");dirs.insert(prefix.to_lowercase(),prefix);}}
+    if let Some(Some(ref p))=empty_profile{
+        dirs.insert(p.to_lowercase(),p.clone());
+        let first=p.split('/').next().expect("profile prefix");
+        dirs.insert(first.to_lowercase(),first.to_string());
+    }
     let local_by_name:BTreeMap<_,_>=local.iter().map(|r|(r.name.as_str(),r)).collect();let mut todo=vec![];
     for(i,row)in m.files.iter().enumerate(){let mut name=lookup.get(&row.name.to_lowercase()).cloned().unwrap_or_else(||row.name.clone());
         if !cur.contains_key(&name){let parts:Vec<_>=name.split('/').collect();for stop in (1..parts.len()).rev(){if let Some(old_prefix)=dirs.get(&parts[..stop].join("/").to_lowercase()){name=format!("{old_prefix}/{}",parts[stop..].join("/"));break}}}
@@ -464,7 +494,9 @@ pub(crate) fn restore_archive_guard_each(root:&Path,safety:&Path,archive_path:&P
     let mut rollback_id=None;let mut safe_rows=BTreeMap::new();if !cur.is_empty(){ensure_dir(safety,true)?;distinct(root,safety)?;let(safe,_)=backup_locked(root,safety,"pre-restore",Some(&cur))?;
         rollback_id=Some(safe.id.clone());for r in safe.files{safe_rows.insert(r.name.clone(),r.sha256);}}
     let mut done:Vec<Done>=vec![];let mut made=vec![];
-    let result=(||->VaultResult<()>{guarded(true)?;if let Some(ref endpoint)=extended_endpoint{crate::runner_transfer::recheck_authenticated_title(endpoint)?;}for(i,row,name,existed)in todo{guarded(false)?;if digest(&new.join(i.to_string()),row.bytes,None)?!=row.sha256{return fail("Staged archive member changed before installation.")} let dest=root.join(&name);dir_track(dest.parent().ok_or_else(||VaultError("Invalid destination.".into()))?,true,Some(&mut made))?;let prior=old.join(i.to_string());
+    let result=(||->VaultResult<()>{guarded(true)?;if let Some(ref endpoint)=extended_endpoint{crate::runner_transfer::recheck_authenticated_title(endpoint)?;}
+    if let Some(ref observed)=empty_profile{if &match_empty_restore_profile(root,&m.files)?!=observed{return fail("Destination profile changed since preview.")}}
+    for(i,row,name,existed)in todo{guarded(false)?;if digest(&new.join(i.to_string()),row.bytes,None)?!=row.sha256{return fail("Staged archive member changed before installation.")} let dest=root.join(&name);dir_track(dest.parent().ok_or_else(||VaultError("Invalid destination.".into()))?,true,Some(&mut made))?;let prior=old.join(i.to_string());
         if existed{let expected=safe_rows.get(&name).ok_or_else(||VaultError(BUSY.into()))?;if digest(&dest,MAX_FILE,cur.get(&name))?!=*expected{return fail(BUSY)};no_replace(&dest,&prior)?;}
         done.push(Done{dest:dest.clone(),saved:if existed{Some(prior.clone())}else{None},sha:row.sha256.clone(),wrote:false});
         if existed&&digest(&prior,MAX_FILE,None)?!=safe_rows[&name]{return fail(BUSY)};guarded(false)?;no_replace(&new.join(i.to_string()),&dest)?;done.last_mut().expect("just pushed").wrote=true;
@@ -514,7 +546,11 @@ fn current(dir:&Path)->VaultResult<Option<(Manifest,Stamp)>>{let mut seen=0;let 
         if digest(&dest,MAX_ARCHIVE,None)?!=sha||verified.files!=m.files{return fail("Published archive differs; keep the local converted ZIP.")}
         Ok(json!({"action":"pushed-archive","cloud":summary(&verified.files,Some(&verified.created_at)),"sourceRunnerRequired":false}))
     }
-fn inspect_sync(root:&Path,dir:&Path)->VaultResult<(Value,Vec<Row>,Option<(Manifest,Stamp)>)>{ensure_dir(root,false)?;ensure_dir(dir,false)?;distinct(root,dir)?;let local=local_manifest(root)?;let remote=current(dir)?;let mut status=sync_status_rows(&local,remote.as_ref().map(|v|&v.0))?;validate_pull_status(root,&mut status,remote.as_ref().map(|v|&v.0));Ok((status,local,remote))}
+fn inspect_sync(root:&Path,dir:&Path)->VaultResult<(Value,Vec<Row>,Option<(Manifest,Stamp)>)>{ensure_dir(root,false)?;ensure_dir(dir,false)?;distinct(root,dir)?;let local=local_manifest(root)?;let remote=current(dir)?;let mut status=sync_status_rows(&local,remote.as_ref().map(|v|&v.0))?;
+    if let Some((m,_))=&remote{if let Ok(Some((date,revision)))=crate::runner_transfer::archive_story_info(&dir.join(CURRENT_ARCHIVE),&m.files){
+        status["cloud"]["latestStoryAt"]=json!(date);status["cloud"]["storyRevision"]=json!(revision);
+    }}
+    validate_pull_status(root,&mut status,remote.as_ref().map(|v|&v.0));Ok((status,local,remote))}
 pub fn cloud_status(save:&Path,cloud:&Path)->Value{match pair(save,cloud,false).and_then(|(a,b)|inspect_sync(&a,&b).map(|v|v.0)){Ok(v)=>v,Err(e)=>blocked(e.0)}}
 pub(crate) fn check_push(status:&Value,e:&SyncExpectation,b:&SyncBaseline,confirm:bool,remote:bool)->VaultResult<()> {check_expected(status,e)?;if status["canPush"]!=true{return fail(status["reason"].as_str().unwrap_or("No local progress to synchronize."))}
     if b.hash.as_ref().is_some_and(|h|!valid_hash(h))||b.revision.as_ref().is_some_and(|h|!valid_hash(h)){return fail("Invalid previous synchronization fingerprint.")};if status["state"]=="same"{return Ok(())}
@@ -569,6 +605,26 @@ mod tests{
         assert!(cloud_pull(&other,&f.cloud,&f.safety,&observed(&state),true).is_err());
         assert_eq!(fs::read(other.join("other.txt")).unwrap(),b"keep");
         assert!(!other.join("slot.sav").exists());
+    }
+    #[test]fn initialized_empty_profile_is_not_a_backup_and_matches_cloud_identity(){
+        let f=Fixture::new();let prefix=f.native("1234567890abcdef",1,b"cloud");f.push(&SyncBaseline::default(),false).unwrap();
+        let cloud_bytes=fs::read(f.cloud.join(CURRENT_ARCHIVE)).unwrap();
+        let clean=f.clean("initialized-pc");
+        let account="1234567890abcdef/11111111-2222-4333-8444-555555555555";
+        fs::create_dir_all(clean.join(account)).unwrap();
+        assert_eq!(empty_restore_profile(&clean).unwrap().as_deref(),Some(account));
+        assert!(local_manifest(&clean).unwrap().is_empty());assert!(backup(&clean,&f.safety).is_err());
+        let state=cloud_status(&clean,&f.cloud);assert_eq!(state["canPull"],true);assert_eq!(state["canPush"],false);
+        let bad=f.clean("partial");fs::create_dir_all(bad.join(account).join("Player~abcdef1234567890")).unwrap();
+        assert!(local_manifest(&bad).is_err());
+        let multiple=f.clean("multiple");fs::create_dir_all(multiple.join(account)).unwrap();
+        fs::create_dir_all(multiple.join("1234567890abcdef/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")).unwrap();
+        assert!(local_manifest(&multiple).is_err());
+        let wrong=f.clean("different");fs::create_dir_all(wrong.join("abcdef1234567890/11111111-2222-4333-8444-555555555555")).unwrap();
+        assert_eq!(cloud_status(&wrong,&f.cloud)["canPull"],false);
+        let result=cloud_pull(&clean,&f.cloud,&f.safety,&observed(&state),true).unwrap();
+        assert_eq!(result["state"],"same");assert_eq!(fs::read(clean.join(format!("{prefix}/0"))).unwrap(),b"cloud");
+        assert_eq!(fs::read(f.cloud.join(CURRENT_ARCHIVE)).unwrap(),cloud_bytes);
     }
     #[test]fn clean_pull_rechecks_closed_game_at_install_boundary(){
         let f=Fixture::new();f.native("1234567890abcdef",1,b"cloud");f.push(&SyncBaseline::default(),false).unwrap();

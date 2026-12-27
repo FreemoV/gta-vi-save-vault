@@ -300,8 +300,14 @@ pub(crate) fn verify_extended_restore_staged(root:&Path,stage:&Path,archive_rows
     }
 }
 fn verify_restore_views(src:&FileView,dst:&FileView)->VaultResult<()> {
-    if dst.rows.is_empty(){return v::fail("Initialize and save in the destination runner first. Profile/storage identity is not yet verified.")}
     let a=validate_native_view(src)?;
+    if dst.rows.is_empty(){
+        let profile=v::match_empty_restore_profile(dst.root,src.rows)?
+            .ok_or_else(||VaultError("Initialize the matching destination profile first. Profile/storage identity is not yet verified.".into()))?;
+        if a.profiles!=BTreeSet::from([profile.to_lowercase()]){return v::fail("Archive and destination profile identities differ.")}
+        dst.verify()?;
+        return Ok(())
+    }
     let b=validate_native_view(dst)?;
     if a.profiles!=b.profiles {
         return v::fail("Archive and destination profile identities differ. No identity rebinding is performed.")
@@ -516,6 +522,237 @@ pub fn convert_archive(origin:&Path,out:&Path,to_four:bool)->VaultResult<Value>{
     result["gameBytesUnchanged"]=json!(true);result["actualGameLoadVerified"]=json!(false);
     result["profileIdentityUnchanged"]=json!(true);result["titleAuthenticationRequired"]=json!(true);
     Ok(result)
+}
+
+// Automatic recovery from independently stored launcher/Vault ZIPs. A file's
+// creation time is not the game progress date; read the actual SARC header.
+// Only native 3/4-member layouts are recognized. No profile rebinding.
+const RECOVERY_MAX_BYTES:u64=32*1024*1024;
+const RECOVERY_MAX_FILES:usize=256;
+const RECOVERY_MAX_CANDIDATES:usize=24;
+struct RecoveryArchive{
+    _work:tempfile::TempDir,tree:PathBuf,rows:Vec<Row>,original_sha:String,
+    source_layout:&'static str,converted:bool,latest_story:DateTime<Utc>,revision:u32,
+}
+fn read_launcher_backup(path:&Path,stage:&Path)->VaultResult<(Vec<Row>,bool)>{
+    use std::{fs,fs::OpenOptions};
+    let (mut f,stamp)=v::open_regular(path,v::MAX_ARCHIVE,None)?;
+    let mut members=v::launcher_zip_preflight(&mut f)?;
+    if members.len()>RECOVERY_MAX_FILES{return v::fail("Too many launcher backup members.")}
+    let names:Vec<_>=members.keys().map(|x|x.strip_prefix("saves/").expect("checked prefix").to_string()).collect();
+    let four=v::validate_set(names.iter().map(String::as_str)).ok().flatten()==Some(Family::Native);
+    let three=!four&&v::validate_three_set(names.iter().map(String::as_str)).ok().flatten()==Some(Family::Native);
+    if !four&&!three{return v::fail("Launcher backup is not a complete native save tree.")}
+    let created=v::utc_time(fs::metadata(path)?.modified()?);
+    let volume: u64=members.values().sum();if volume>RECOVERY_MAX_BYTES{return v::fail("Launcher backup exceeds recovery inspection limit.")}
+    let mut zip=zip::ZipArchive::new(f)?;if zip.len()!=members.len(){return v::fail("Launcher ZIP directory mismatch.")}
+    let mut rows=Vec::new();
+    for (i,name) in names.into_iter().enumerate(){
+        let key=format!("saves/{name}");let size=members.remove(&key).ok_or_else(||VaultError("Unknown launcher member.".into()))?;
+        let mut entry=zip.by_name(&key)?;
+        if entry.is_dir()||entry.name()!=key||entry.size()!=size{return v::fail("Unexpected launcher backup member.")}
+        let mut sink=OpenOptions::new().write(true).create_new(true).open(stage.join(i.to_string()))?;
+        let(n,digest)=v::stream(&mut entry,Some(&mut sink),size)?;
+        if n!=size{return v::fail("Truncated launcher backup member.")}
+        sink.sync_all()?;
+        rows.push(Row{name,bytes:n,modified_at:created.clone(),sha256:digest});
+    }
+    let f=zip.into_inner();v::finish_regular(path,&f,&stamp,v::MAX_ARCHIVE)?;
+    validate_native_view_mode(&FileView{root:stage,rows:&rows,staged:true},three)?;
+    Ok((rows,three))
+}
+fn latest_story_rows(rows:&[Row])->Vec<&Row>{
+    let mut groups=BTreeMap::<String,(u32,&Row)>::new();
+    for row in rows.iter().filter(|r|r.name.split('/').nth(2).is_some_and(|v|v.starts_with("SARC"))&&r.name.ends_with("/0")){
+        let p:Vec<_>=row.name.split('/').collect();
+        if let Some(rev)=p[3].strip_prefix('v').and_then(|v|v.parse::<u32>().ok()){
+            let key=p[..3].join("/").to_lowercase();
+            if groups.get(&key).is_none_or(|(old,_)|rev>*old){groups.insert(key,(rev,row));}
+        }
+    }
+    groups.into_values().map(|(_,r)|r).collect()
+}
+fn recovery_story(view:&FileView)->VaultResult<(DateTime<Utc>,u32)>{
+    let mut newest=None;
+    for r in latest_story_rows(view.rows){
+        let b=view.read(r,v::MAX_FILE)?;
+        let time=long(&b,0x20).and_then(|n|i64::try_from(n).ok()).and_then(|n|DateTime::from_timestamp(n,0))
+            .ok_or_else(||VaultError("Missing authenticated-layout story date.".into()))?;
+        let rev=r.name.split('/').nth(3).and_then(|v|v.strip_prefix('v')).and_then(|v|v.parse::<u32>().ok()).ok_or_else(||VaultError("Invalid story revision.".into()))?;
+        let candidate=(time,rev);
+        if newest.is_none_or(|old|candidate>old){newest=Some(candidate)}
+    }
+    newest.ok_or_else(||VaultError("No complete story save in backup.".into()))
+}
+pub(crate) fn archive_story_info(path:&Path,rows:&[Row])->VaultResult<Option<(String,u32)>>{
+    if v::validate_set(rows.iter().map(|r|r.name.as_str()))?!=Some(Family::Native){return Ok(None)}
+    let (f,stamp)=v::open_regular(path,v::MAX_ARCHIVE,None)?;
+    let mut zip=zip::ZipArchive::new(f)?;
+    let mut latest=None;
+    let selected=latest_story_rows(rows);
+    if selected.len()>64{return Ok(None)}
+    for row in selected{
+        let prefix=row.name.strip_suffix("/0").expect("story path");
+        let Some(menu)=rows.iter().find(|r|r.name==format!("{prefix}/1"))else{return Ok(None)};
+        let mut get=|r:&Row,limit:u64|->VaultResult<Vec<u8>>{
+            if r.bytes>limit{return v::fail("Story member too large.")}
+            let mut f=zip.by_name(&format!("data/{}",r.name))?;
+            if f.size()!=r.bytes{return v::fail("Story member changed.")}
+            let mut b=vec![];(&mut f).take(limit+1).read_to_end(&mut b)?;
+            if b.len() as u64!=r.bytes||v::hex(&Sha256::digest(&b))!=r.sha256{return v::fail("Story member checksum mismatch.")}
+            Ok(b)
+        };
+        let data=get(row,v::MAX_FILE)?;let header=get(menu,MENU_SIZE as u64)?;
+        if !sarc_pair_ok(&data,&header){return Ok(None)}
+        let date=long(&data,0x20).and_then(|n|i64::try_from(n).ok()).and_then(|n|DateTime::from_timestamp(n,0));
+        let rev=row.name.split('/').nth(3).and_then(|v|v.strip_prefix('v')).and_then(|v|v.parse::<u32>().ok());
+        if let (Some(t),Some(rev))=(date,rev){if latest.is_none_or(|prev|(t,rev)>prev){latest=Some((t,rev))}}
+    }
+    let f=zip.into_inner();v::finish_regular(path,&f,&stamp,v::MAX_ARCHIVE)?;
+    Ok(latest.map(|(t,r)|(t.to_rfc3339_opts(chrono::SecondsFormat::Secs,true),r)))
+}
+fn prepare_recovery(origin:&Path)->VaultResult<RecoveryArchive>{
+    use std::{fs,fs::OpenOptions,io::Write};
+    let origin=v::local_path(origin)?;
+    if origin.extension().and_then(|s|s.to_str()).is_none_or(|s|!s.eq_ignore_ascii_case("zip")){
+        return v::fail("Choose a supported ZIP save backup.")
+    }
+    let sha=v::digest(&origin,v::MAX_ARCHIVE,None)?;
+    let work=tempfile::Builder::new().prefix("vicevault-recovery-").tempdir()?;
+    let standard=work.path().join("standard");let legacy=work.path().join("legacy");let raw=work.path().join("launcher");
+    for d in [&standard,&legacy,&raw]{v::ensure_dir(d,true)?}
+    let (rows,root,three,layout)=if let Ok(m)=v::archive(&origin,None,true,Some(&standard)){
+        (m.files,&standard,false,"vault-four")
+    }else if let Ok(rows)=read_preserved_archive(&origin,&legacy){
+        (rows,&legacy,true,"vault-three")
+    }else{
+        let (r,t)=read_launcher_backup(&origin,&raw)?;
+        (r,&raw,t,if t{"launcher-three"}else{"launcher-four"})
+    };
+    if rows.len()>RECOVERY_MAX_FILES||rows.iter().map(|r|r.bytes).sum::<u64>()>RECOVERY_MAX_BYTES{
+        return v::fail("Recovery archive exceeds inspection limits.")
+    }
+    let source=FileView{root,rows:&rows,staged:true};
+    let shape=validate_native_view_mode(&source,three)?;
+    let (latest_story,revision)=recovery_story(&source)?;
+    let tree=work.path().join("saves");v::ensure_dir(&tree,true)?;
+    for row in &rows{
+        let location=tree.join(&row.name);let parent=location.parent().ok_or_else(||VaultError("Invalid recovery member path.".into()))?;
+        v::ensure_dir(parent,true)?;
+        let mut file=OpenOptions::new().write(true).create_new(true).open(&location)?;
+        file.write_all(&source.read(row,v::MAX_FILE)?)?;
+        // Raw launcher ZIP member dates may be clock/display dependent.
+        // Preserve the verified SARC date as the recovered snapshot timestamp.
+        let time:std::time::SystemTime=latest_story.into();
+        file.set_times(fs::FileTimes::new().set_modified(time))?;file.sync_all()?;
+        if three&&row.name.ends_with("/manifest"){
+            let mut count=OpenOptions::new().write(true).create_new(true).open(parent.join("blobs"))?;
+            count.write_all(&2u32.to_le_bytes())?;count.set_times(fs::FileTimes::new().set_modified(time))?;count.sync_all()?;
+        }
+    }
+    let recovered=v::local_manifest(&tree)?;
+    let verified=validate_native_view(&FileView{root:&tree,rows:&recovered,staged:false})?;
+    if shape!=verified||rows.iter().any(|r|!recovered.iter().any(|x|x.name==r.name&&x.sha256==r.sha256&&x.bytes==r.bytes))
+        ||v::digest(&origin,v::MAX_ARCHIVE,None)?!=sha{
+        return v::fail("Backup changed or recovery normalization altered game payload.")
+    }
+    Ok(RecoveryArchive{_work:work,tree,rows:recovered,original_sha:sha,source_layout:layout,converted:three,latest_story,revision})
+}
+/// A legacy cloud object remains byte-for-byte unchanged. Only the private
+/// downloaded copy is normalized for the normal guarded restore pipeline.
+pub(crate) fn normalize_cloud_backup(origin:&Path,work:&Path)->VaultResult<(PathBuf,v::Manifest)>{
+    let source=prepare_recovery(origin)?;
+    if source.source_layout=="vault-four"{return v::fail("A standard Vault archive must pass its original validation.")}
+    let (tmp,m)=v::built_archive(&source.tree,work,"runner-normalized",None)?;
+    if v::archive(tmp.path(),Some(&m.id),true,None)?.files!=m.files{return v::fail("Normalized cloud archive failed verification.")}
+    let path=work.join(format!("normalized-cloud-{}.zip",uuid::Uuid::new_v4().simple()));
+    v::publish_tmp(tmp,&path,false)?;
+    Ok((path,m))
+}
+fn recovery_choice(r:&RecoveryArchive,path:&Path)->Value{
+    json!({"path":path,"sourceLayout":r.source_layout,"converted":r.converted,
+      "latestSaveAt":r.latest_story.to_rfc3339_opts(chrono::SecondsFormat::Secs,true),
+      "revision":r.revision,"files":r.rows.len(),"bytes":r.rows.iter().map(|r|r.bytes).sum::<u64>(),
+      "sourceHash":r.original_sha,"actualGameLoadVerified":false})
+}
+fn launcher_backup_name(s:&str)->bool{
+    let Some(t)=s.strip_prefix("backup-").and_then(|s|s.strip_suffix(".zip")) else{return false};
+    t.len()==15&&t.as_bytes()[8]==b'-'&&t.bytes().enumerate().all(|(i,b)|i==8||b.is_ascii_digit())
+}
+pub(crate) fn recovery_list_at(bases:&[PathBuf])->VaultResult<Value>{
+    use std::fs;
+    let mut paths=Vec::new();
+    for base in bases.iter().take(2){
+        let dir=base.join("AmericasLauncher/save-backups");
+        if !dir.exists(){continue}
+        if crate::stats::ordinary(&dir,true).is_err(){continue}
+        let mut count=0;
+        for entry in fs::read_dir(&dir)?{
+            count+=1;if count>512{break}
+            let entry=entry?;let path=entry.path();
+            if path.file_name().and_then(|n|n.to_str()).is_some_and(launcher_backup_name)&&crate::stats::ordinary(&path,false).is_ok(){
+                paths.push(path)
+            }
+        }
+    }
+    paths.sort_by(|a,b|b.file_name().cmp(&a.file_name()));paths.truncate(RECOVERY_MAX_CANDIDATES);
+    let mut rows=Vec::new();let mut rejected=0;
+    for path in paths{
+        match prepare_recovery(&path){
+            Ok(r)=>rows.push(recovery_choice(&r,&path)),
+            Err(_)=>rejected+=1
+        }
+    }
+    rows.sort_by(|a,b|b["latestSaveAt"].as_str().cmp(&a["latestSaveAt"].as_str()).then(b["revision"].as_u64().cmp(&a["revision"].as_u64())));
+    Ok(json!({"backups":rows,"unavailable":rejected,"autoDetected":true}))
+}
+pub(crate) fn recovery_list()->VaultResult<Value>{recovery_list_at(&crate::stats::local_bases())}
+fn recovery_fingerprint(source:&RecoveryArchive,destination:&RunnerEndpoint,local:&[Row])->String{
+    v::hex(&Sha256::digest(serde_json::to_vec(&(&source.original_sha,&destination.runner_id,&destination.save_root,&destination.title_image,v::optional_hash(local))).expect("serialize recovery fingerprint")))
+}
+fn verify_recovery(source:&RecoveryArchive,destination:&RunnerEndpoint,local:&[Row])->VaultResult<()> {
+    recheck_endpoint(destination)?;
+    let src=FileView{root:&source.tree,rows:&source.rows,staged:false};
+    let dst=FileView{root:&destination.save_root,rows:local,staged:false};
+    verify_restore_views(&src,&dst)?;
+    match verified_payloads_in(destination,destination,&src,&dst)?{
+        AuthProof::Verified=>recheck_endpoint(destination),
+        AuthProof::UnknownBuild=>v::fail("The current runner's title build is not supported."),
+        AuthProof::AuthenticationFailed=>v::fail("Save payload is not authenticated for the current runner.")
+    }
+}
+pub(crate) fn recovery_preflight(origin:&Path,destination:&RunnerEndpoint)->VaultResult<Value>{
+    let source=prepare_recovery(origin)?;
+    let local=v::local_manifest(&destination.save_root)?;
+    let mut result=recovery_choice(&source,origin);
+    match verify_recovery(&source,destination,&local){
+        Ok(())=>{result["canRestore"]=json!(true);result["fingerprint"]=json!(recovery_fingerprint(&source,destination,&local));}
+        Err(e)=>{result["canRestore"]=json!(false);result["reason"]=json!(e.0);}
+    }
+    Ok(result)
+}
+pub(crate) fn recovery_restore(origin:&Path,destination:&RunnerEndpoint,safety:&Path,expected:&str,guard:&mut dyn FnMut()->VaultResult<()>)->VaultResult<Value>{
+    guard()?;
+    let source=prepare_recovery(origin)?;
+    let root=v::local_path(&destination.save_root)?;
+    let safety=v::local_path(safety)?;v::scope(&safety,"recovery")?;v::distinct(&root,&safety)?;
+    let _operation=v::operation(&[&root,&safety])?;
+    let local=v::local_manifest(&root)?;
+    if recovery_fingerprint(&source,destination,&local)!=expected{return v::fail("Backup or destination changed. Check compatibility again.")}
+    verify_recovery(&source,destination,&local)?;
+    guard()?;
+    let (tmp,m)=v::built_archive(&source.tree,source._work.path(),if source.converted{"runner-normalized"}else{"manual"},None)?;
+    let e=SyncExpectation{local_hash:v::optional_hash(&local),cloud_hash:Some(v::content_hash(&m.files)),cloud_revision:None};
+    let mut boundary=|_first:bool|guard();
+    let result=v::restore_archive_guard_each(&root,&safety,tmp.path(),None,Some(&e),true,&mut boundary)?;
+    let now=v::local_manifest(&root)?;
+    if !source.rows.iter().all(|r|now.iter().any(|x|x.name.eq_ignore_ascii_case(&r.name)&&x.sha256==r.sha256&&x.bytes==r.bytes)){
+        return v::fail("Recovery returned but restored members could not be verified. Keep the safety snapshot.")
+    }
+    let mut value=recovery_choice(&source,origin);value["action"]=json!("recovered");value["verifiedMembers"]=json!(true);
+    value["changedFiles"]=result["changedFiles"].clone();value["safetySnapshot"]=result.get("previousId").cloned().unwrap_or(Value::Null);
+    value["extraFilesPreserved"]=json!(now.len().saturating_sub(source.rows.len()));value["cloudUnchanged"]=json!(true);
+    Ok(value)
 }
 fn inspect_with(source:&RunnerEndpoint,destination:&RunnerEndpoint,proof:&VerifyProof)->VaultResult<Inspection>{
     let s=v::local_path(&source.save_root)?;
@@ -737,6 +974,52 @@ pub(crate) mod tests {
         (t,s,d,safety)
     }
     fn check(a:&RunnerEndpoint,b:&RunnerEndpoint)->Value{inspect_with(a,b,&fake_build).unwrap().value}
+
+    fn raw_launcher_zip(path:&Path,root:&Path,three:bool){
+        use std::io::Write;
+        let rows=if three{v::local_manifest_three(root).unwrap()}else{v::local_manifest(root).unwrap()};
+        let mut z=zip::ZipWriter::new(fs::File::create(path).unwrap());
+        let opts=zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        for row in rows{
+            z.start_file(format!("saves/{}",row.name),opts).unwrap();
+            z.write_all(&fs::read(root.join(row.name)).unwrap()).unwrap();
+        }
+        z.finish().unwrap();
+    }
+    #[test]fn auto_recovery_finds_latest_story_not_latest_zip_and_normalizes_three(){
+        let t=tempfile::tempdir().unwrap();
+        let base=t.path().join("local-appdata");
+        let backups=base.join("AmericasLauncher/save-backups");fs::create_dir_all(&backups).unwrap();
+        let old=endpoint(t.path(),"old-source");let new=endpoint(t.path(),"new-source");
+        let older=slot(&old,P,"SARC0015",1,3);let newer=slot(&new,P,"SARC0015",336,7);
+        let mut data=fs::read(newer.join("0")).unwrap();let mut header=fs::read(newer.join("1")).unwrap();
+        put64(&mut data,0x20,1_735_776_000);put32(&mut data,0x160,0);let sum=checksum(&data[..HEADER_SIZE]);put32(&mut data,0x160,sum);
+        put64(&mut header,16,1_735_776_000);fs::write(newer.join("0"),&data).unwrap();fs::write(newer.join("1"),&header).unwrap();
+        let oldzip=backups.join("backup-20261227-065332.zip");let newzip=backups.join("backup-20261226-140438.zip");
+        raw_launcher_zip(&oldzip,&old.save_root,false);
+        fs::remove_file(newer.join("blobs")).unwrap();raw_launcher_zip(&newzip,&new.save_root,true);
+        let hash=v::digest(&newzip,v::MAX_ARCHIVE,None).unwrap();
+        let list=recovery_list_at(&[base]).unwrap();let choices=list["backups"].as_array().unwrap();
+        assert_eq!(choices.len(),2);assert_eq!(choices[0]["revision"],336);assert_eq!(choices[0]["converted"],true);
+        assert!(choices[0]["latestSaveAt"].as_str()>choices[1]["latestSaveAt"].as_str());
+        let source=prepare_recovery(&newzip).unwrap();assert_eq!(source.rows.len(),4);assert_eq!(source.source_layout,"launcher-three");
+        let count=source.rows.iter().find(|r|r.name.ends_with("/blobs")).unwrap();
+        assert_eq!(fs::read(source.tree.join(&count.name)).unwrap(),2u32.to_le_bytes());
+        let old_data=fs::read(older.join("0")).unwrap();assert_ne!(old_data,data);
+        let story=source.rows.iter().find(|r|r.name.ends_with("/0")).unwrap();assert_eq!(fs::read(source.tree.join(&story.name)).unwrap(),data);
+        assert_eq!(v::digest(&newzip,v::MAX_ARCHIVE,None).unwrap(),hash);
+        let target=endpoint(t.path(),"unknown-target");fs::create_dir_all(target.save_root.join(P)).unwrap();
+        assert_eq!(recovery_preflight(&newzip,&target).unwrap()["canRestore"],false);
+    }
+    #[test]fn raw_launcher_backup_with_arbitrary_path_is_rejected(){
+        use std::io::Write;
+        let t=tempfile::tempdir().unwrap();let path=t.path().join("bad.zip");
+        let mut z=zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        let opts=zip::write::SimpleFileOptions::default();
+        for n in ["saves/../../bad","saves/../../evil"]{z.start_file(n,opts).unwrap();z.write_all(b"bad").unwrap();}
+        z.finish().unwrap();
+        assert!(prepare_recovery(&path).is_err());
+    }
     #[test]fn validates_pair_and_manifest_and_real_build_is_not_bypassed(){
         let (_t,s,d,_)=setup();let p=slot(&s,P,"SARC0015",2,4);slot(&d,P,"SARC0015",1,5);
         assert_eq!(check(&s,&d)["state"],"compatible");
@@ -809,6 +1092,21 @@ pub(crate) mod tests {
         let mut raw=fs::read(&path).unwrap();raw[HEADER_SIZE]^=1;fs::write(&path,raw).unwrap();
         assert!(verify_restore_views(&src,&dst).is_err());
         assert_eq!(v::local_manifest(&d.save_root).unwrap(),local);
+    }
+    #[test]fn staged_restore_accepts_initialized_matching_profile_without_story_slot(){
+        let (_t,s,d,safety)=setup();slot(&s,P,"SARC0015",2,4);
+        let snapshot=backup_source(&s,&safety,&mut ||Ok(())).unwrap();
+        let stage=tempfile::tempdir().unwrap();
+        let archive=v::archive(Path::new(snapshot["archivePath"].as_str().unwrap()),snapshot["id"].as_str(),true,Some(stage.path())).unwrap();
+        fs::create_dir_all(d.save_root.join(P)).unwrap();
+        let local=v::local_manifest(&d.save_root).unwrap();assert!(local.is_empty());
+        let src=FileView{root:stage.path(),rows:&archive.files,staged:true};
+        let dst=FileView{root:&d.save_root,rows:&local,staged:false};
+        assert!(verify_restore_views(&src,&dst).is_ok());
+        // Structural acceptance never authorizes an unknown executable.
+        assert!(verify_extended_restore_staged(&d.save_root,stage.path(),&archive.files,&local).is_err());
+        fs::create_dir_all(d.save_root.join(P2)).unwrap();
+        assert!(verify_restore_views(&src,&dst).is_err());
     }
     #[test]fn continued_cloud_archive_retains_bytes_and_profile_gate(){
         let t=tempfile::tempdir().unwrap();

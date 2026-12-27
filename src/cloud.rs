@@ -61,10 +61,11 @@ pub(crate) struct RemoteMeta {
 }
 #[derive(Debug,Clone,PartialEq,Eq)]pub(crate) struct Digests{pub bytes:u64,pub sha:String,pub md5:String}
 #[derive(Debug,Clone)]pub(crate) struct Receipt{pub id:String,pub version:Option<u64>}
-#[derive(Debug,Clone)]pub(crate) struct Candidate{pub meta:RemoteMeta,pub archive:PathBuf,pub manifest:Manifest,pub sha:String}
+#[derive(Debug,Clone)]pub(crate) struct Candidate{pub meta:RemoteMeta,pub archive:PathBuf,pub restore_archive:Option<PathBuf>,pub manifest:Manifest,pub sha:String}
 impl Candidate {
     pub fn revision(&self)->String{v::hex(&Sha256::digest(serde_json::to_vec(&(&self.meta,&self.sha)).expect("serialize verified metadata")))}
-    fn summary(&self)->Value{let mut r=v::summary(&self.manifest.files,Some(&self.manifest.created_at));r["revision"]=json!(self.revision());r}
+    fn summary(&self)->Value{let mut r=v::summary(&self.manifest.files,Some(&self.manifest.created_at));r["revision"]=json!(self.revision());r["autoConverted"]=json!(self.restore_archive.is_some());if self.restore_archive.is_some(){r["createdAt"]=Value::Null;}r}
+    fn for_restore(&self)->&Path{self.restore_archive.as_deref().unwrap_or(&self.archive)}
 }
 pub(crate) fn file_digests(path:&Path)->VaultResult<Digests>{let(mut f,st)=v::open_regular(path,MAX_ARCHIVE,None)?;let mut size=0u64;let mut sha=Sha256::new();let mut md5=Md5::new();let mut buf=vec![0u8;v::CHUNK];loop{let n=f.read(&mut buf)?;if n==0{break}size+=n as u64;if size>MAX_ARCHIVE{return v::fail("Current archive exceeds the 5 MiB direct-provider limit.")};sha.update(&buf[..n]);md5.update(&buf[..n]);}v::finish_regular(path,&f,&st,MAX_ARCHIVE)?;Ok(Digests{bytes:size,sha:v::hex(&sha.finalize()),md5:v::hex(&md5.finalize())})}
 pub(crate) fn valid_md5(s:&str)->bool{s.len()==32&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))}
@@ -98,16 +99,29 @@ pub(crate) fn download_bytes<T:Transport+?Sized>(t:&mut T,work:&Path,id:&str,exp
 }
 pub(crate) fn download_checked<T:Transport+?Sized>(t:&mut T,work:&Path,meta:&RemoteMeta)->VaultResult<Candidate>{
     if t.get(&meta.id)?!=*meta{return v::fail(STALE)}let path=work.join(format!("object-{}.zip",Uuid::new_v4().simple()));let mut f=OpenOptions::new().write(true).create_new(true).open(&path)?;
-    t.download(&meta.id,&mut f,meta.bytes)?;f.sync_all()?;drop(f);let digest=file_digests(&path)?;if !same_bytes(meta,&digest){return v::fail("Provider archive checksum mismatch or incomplete download. Nothing was replaced.")};let manifest=v::archive(&path,None,true,None)?;
-    if t.get(&meta.id)?!=*meta{return v::fail(STALE)};Ok(Candidate{meta:meta.clone(),archive:path,manifest,sha:digest.sha})
+    t.download(&meta.id,&mut f,meta.bytes)?;f.sync_all()?;drop(f);let digest=file_digests(&path)?;if !same_bytes(meta,&digest){return v::fail("Provider archive checksum mismatch or incomplete download. Nothing was replaced.")};let (manifest,restore_archive)=match v::archive(&path,None,true,None){
+        Ok(m)=>(m,None),
+        Err(original)=>match crate::runner_transfer::normalize_cloud_backup(&path,work){
+            Ok((converted,m))=>(m,Some(converted)),
+            Err(_)=>return Err(original)
+        }
+    };
+    if t.get(&meta.id)?!=*meta{return v::fail(STALE)};Ok(Candidate{meta:meta.clone(),archive:path,restore_archive,manifest,sha:digest.sha})
 }
 fn local_root(save:&Path)->VaultResult<PathBuf>{let root=v::local_path(save)?;v::scope(&root,"save")?;v::ensure_dir(&root,false)?;Ok(root)}
 fn local_unchanged(root:&Path,expected:&Option<String>)->VaultResult<Vec<Row>>{let rows=v::local_manifest(root)?;if &v::optional_hash(&rows)!=expected{return v::fail("Local progress changed since preview. Refresh and confirm again.")};Ok(rows)}
 fn status_for(local:&[Row],candidates:&[Candidate])->VaultResult<Value>{
     let one=if candidates.len()==1{Some(&candidates[0])}else{None};let mut r=v::sync_status_rows(local,one.map(|c|&c.manifest))?;
     r["cloudRevision"]=json!(one.map(Candidate::revision));r["candidates"]=json!([]);r["canResolve"]=json!(false);
+    if let Some(c)=one{
+        r["cloud"]["autoConverted"]=json!(c.restore_archive.is_some());
+        if c.restore_archive.is_some(){r["cloud"]["createdAt"]=Value::Null;}
+        if let Ok(Some((date,revision)))=crate::runner_transfer::archive_story_info(c.for_restore(),&c.manifest.files){
+            r["cloud"]["latestStoryAt"]=json!(date);r["cloud"]["storyRevision"]=json!(revision);
+        }
+    }
     if candidates.len()>1{let mut list:Vec<_>=candidates.iter().map(Candidate::summary).collect();list.sort_by(|a,b|b["createdAt"].as_str().cmp(&a["createdAt"].as_str()).then(b["revision"].as_str().cmp(&a["revision"].as_str())));
-        r["state"]=json!("blocked");r["canPush"]=json!(false);r["canPull"]=json!(false);r["canResolve"]=json!(candidates.len()<MAX_OBJECTS);r["candidates"]=json!(list);r["reason"]=json!("Multiple verified cloud progress archives exist. Review the versions, choose which one to keep. None was removed.");}
+        r["state"]=json!("blocked");r["canPush"]=json!(false);r["canPull"]=json!(false);r["canResolve"]=json!(candidates.len()<MAX_OBJECTS&&candidates.iter().all(|c|c.restore_archive.is_none()));r["candidates"]=json!(list);r["reason"]=json!("Multiple verified cloud progress archives exist. Review the versions, choose which one to keep. None was removed.");}
     Ok(r)
 }
 fn with_blocked(reason:String)->Value{let mut r=v::blocked(reason);r["cloudRevision"]=Value::Null;r["canResolve"]=json!(false);r["candidates"]=json!([]);r}
@@ -177,7 +191,7 @@ impl<T:Transport> CloudSync<T>{
         if status["canPull"]!=true{return v::fail(status["reason"].as_str().unwrap_or("No verified cloud progress exists."))}if status["state"]=="same"{status["action"]=json!("unchanged");status["safetySnapshot"]=Value::Null;status["changedFiles"]=json!(0);return Ok(status)}
         if !local.is_empty(){v::ensure_dir(&safety,true)?;v::distinct(&root,&safety)?};let candidate=&candidates[0];let mut recheck=||{local_unchanged(&root,&e.local_hash)?;check_remote(&mut self.transport,std::slice::from_ref(&candidate.meta))?;
             if self.transport.redownload_before_retire()&&download_checked(&mut self.transport,work.path(),&candidate.meta)?.sha!=candidate.sha{return v::fail(STALE)}guard()};
-        let restored=v::restore_archive(&root,&safety,&candidate.archive,None,Some(e),Some(&mut recheck))?;
+        let restored=v::restore_archive(&root,&safety,candidate.for_restore(),None,Some(e),Some(&mut recheck))?;
         let mut r=match check_remote(&mut self.transport,std::slice::from_ref(&candidate.meta)).and_then(|_|status_for(&v::local_manifest(&root)?,&candidates)){Ok(r)=>r,Err(_)=>with_blocked("Local import finished; cloud changed or became unavailable. Refresh before synchronizing again.".into())};
         r["action"]=json!(if restored["unchanged"]==true{"unchanged"}else{"pulled"});r["safetySnapshot"]=restored.get("previousId").cloned().unwrap_or(Value::Null);r["changedFiles"]=restored["changedFiles"].clone();Ok(r)
     }
@@ -208,6 +222,23 @@ mod tests{
     }
     struct Fixture{_work:tempfile::TempDir,save:PathBuf,safety:PathBuf,sync:CloudSync<Fake>}
     impl Fixture{fn new()->Self{let work=tempfile::tempdir().unwrap();let save=work.path().join("save-area");let safety=work.path().join("safe-area");fs::create_dir(&save).unwrap();let fake=Fake{key:format!("offline-fake-{}",Uuid::new_v4().simple()),..Fake::default()};Self{_work:work,save,safety,sync:CloudSync::from_transport(fake)}}fn put(&self,data:&[u8]){fs::write(self.save.join("slot.sav"),data).unwrap()}fn push(&mut self,b:&SyncBaseline,confirm:bool)->VaultResult<Value>{let s=self.sync.status(&self.save);self.sync.push(&self.save,&observed(&s),b,confirm)}}
+    #[test]fn legacy_cloud_object_normalizes_automatically_without_mutating_provider(){
+        let mut f=Fixture::new();let d=tempfile::tempdir().unwrap();
+        let _four=crate::runner_transfer::tests::make_normalized_fixture(d.path(),8);
+        let raw=std::fs::read_dir(d.path().join("raw")).unwrap().filter_map(Result::ok)
+            .map(|x|x.path()).find(|p|p.extension().and_then(|x|x.to_str())==Some("zip")).unwrap();
+        let bytes=fs::read(&raw).unwrap();let m=f.sync.transport.add(bytes.clone());let old=f.sync.transport.objects.clone();
+        let candidate=download_checked(&mut f.sync.transport,d.path(),&m).unwrap();
+        assert!(candidate.restore_archive.is_some());assert_eq!(candidate.manifest.files.len(),4);
+        assert_eq!(fs::read(&candidate.archive).unwrap(),bytes);
+        let count=candidate.manifest.files.iter().find(|r|r.name.ends_with("/blobs")).unwrap();
+        assert_eq!(count.sha256,v::hex(&Sha256::digest(2u32.to_le_bytes())));
+        let one=f.sync.status(&f.save);let two=f.sync.status(&f.save);
+        assert_eq!(one["cloud"]["autoConverted"],true);assert_eq!(one["cloud"]["hash"],two["cloud"]["hash"]);assert_eq!(one["cloudRevision"],two["cloudRevision"]);
+        assert!(one["cloud"]["latestStoryAt"].is_string());
+        assert_eq!(one["canPull"],false); // A completely empty root has no verified native identity.
+        assert_eq!(f.sync.transport.objects,old);assert_eq!(f.sync.transport.creates,0);assert_eq!(f.sync.transport.deletes,0);
+    }
     #[test]fn normalized_archive_provider_publish_without_old_runner_never_retires_cloud(){
         let mut f=Fixture::new();let d=tempfile::tempdir().unwrap();
         let source=crate::runner_transfer::tests::make_normalized_fixture(d.path(),8);
@@ -266,6 +297,25 @@ mod tests{
         let r=f.sync.pull_guarded(&fresh,&f.safety,&e,true,&mut ||Ok(())).unwrap();
         assert_eq!(r["state"],"same");assert_eq!(fs::read(fresh.join("slot.sav")).unwrap(),b"cloud");
         assert_eq!(f.sync.transport.objects,old);assert_eq!(f.sync.transport.deletes,0);
+    }
+    #[test]fn provider_pull_into_initialized_profile_without_source_or_prior_save(){
+        let mut f=Fixture::new();
+        let profile="0009000000000001/00000000-0000-0000-0000-00007952987a";
+        let prefix=format!("{profile}/Player~abcdef1234567890/v1");
+        for leaf in ["0","1","blobs","manifest"]{let dest=f.save.join(format!("{prefix}/{leaf}"));fs::create_dir_all(dest.parent().unwrap()).unwrap();fs::write(dest,b"cloud save").unwrap();}
+        let first=f.push(&SyncBaseline::default(),false).unwrap();
+        let old=f.sync.transport.objects.clone();
+        let fresh=f.save.parent().unwrap().join("fresh-runner");fs::create_dir_all(fresh.join(profile)).unwrap();
+        let status=f.sync.status(&fresh);assert_eq!(status["state"],"cloud_only");assert_eq!(status["canPush"],false);assert_eq!(status["canPull"],true);
+        assert!(f.sync.push(&fresh,&observed(&status),&SyncBaseline::default(),true).is_err());
+        assert_eq!(f.sync.transport.objects,old);
+        let foreign=f.save.parent().unwrap().join("foreign-runner");fs::create_dir_all(foreign.join("0009000000000002/00000000-0000-0000-0000-00007952987a")).unwrap();
+        let blocked=f.sync.status(&foreign);assert_eq!(blocked["canPull"],false);assert_eq!(blocked["canPush"],false);
+        assert!(f.sync.pull(&foreign,&f.safety,&observed(&blocked),true).is_err());
+        let res=f.sync.pull(&fresh,&f.safety,&observed(&status),true).unwrap();
+        assert_eq!(res["state"],"same");assert_eq!(res["cloudRevision"],first["cloudRevision"]);assert_eq!(res["changedFiles"],4);
+        for leaf in ["0","1","blobs","manifest"]{assert_eq!(fs::read(fresh.join(format!("{prefix}/{leaf}"))).unwrap(),b"cloud save");}
+        assert!(!f.safety.exists());assert_eq!(f.sync.transport.objects,old);assert_eq!(f.sync.transport.creates,1);assert_eq!(f.sync.transport.deletes,0);
     }
     #[test]fn provider_pull_empty_then_existing_with_local_safety(){let mut f=Fixture::new();f.put(b"cloud");let first=f.push(&SyncBaseline::default(),false).unwrap();let fresh=f.save.parent().unwrap().join("empty-save");fs::create_dir(&fresh).unwrap();let state=f.sync.status(&fresh);assert_eq!(state["state"],"cloud_only");assert!(f.sync.pull(&fresh,&f.safety,&observed(&state),false).is_err());let result=f.sync.pull(&fresh,&f.safety,&observed(&state),true).unwrap();assert_eq!(result["verifiedEqual"],Value::Null);assert_eq!(result["state"],"same");assert_eq!(result["cloudRevision"],first["cloudRevision"]);assert_eq!(fs::read(fresh.join("slot.sav")).unwrap(),b"cloud");assert!(!f.safety.exists());f.put(b"local");let state=f.sync.status(&f.save);let result=f.sync.pull(&f.save,&f.safety,&observed(&state),true).unwrap();assert_eq!(result["state"],"same");assert!(result["safetySnapshot"].is_string());assert_eq!(v::list_snapshots(&f.safety).unwrap()[0]["kind"],"pre-restore");assert_eq!(f.sync.transport.deletes,0);}
     #[test]fn strict_json_rejects_duplicate_fields_and_null_ok(){assert!(strict_json(HttpBody::Bytes(br#"{"files":[],"files":[]}"#.to_vec())).is_err());assert!(strict_json(HttpBody::Bytes(br#"{"a":{"b":1,"b":2}}"#.to_vec())).is_err());assert_eq!(strict_json(HttpBody::Bytes(br#"{"a":null,"b":[true,0,"s"]}"#.to_vec())).unwrap(),json!({"a":null,"b":[true,0,"s"]}));}

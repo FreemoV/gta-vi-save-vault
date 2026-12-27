@@ -518,7 +518,9 @@ fn candidate(root:&Path,id:&str,name:&str,family:&str,exe:Option<PathBuf>,
     if missing&&!exact{return None}
     let ordinary=ordinary_here(&save,true);
     let count=if ordinary{stats::profile_count(&save)}else if missing{Some(0)}else{None};
-    let clean=ordinary&&crate::vault_core::empty_restore_root(&save).is_ok();
+    let empty_profile=ordinary.then(||crate::vault_core::empty_restore_profile(&save).ok()).flatten();
+    let clean=empty_profile.is_some();
+    let initialized=empty_profile.flatten().is_some();
     let physical=if count==Some(1)&&ordinary{stats::story_inner(&save).unwrap_or(Value::Null)}else{Value::Null};
     let read_only=ordinary&&count==Some(1)&&physical["progress_slot_count"].as_u64().is_some_and(|v|v>0);
     let complete=read_only&&physical["progress_status"]=="valid"&&physical["progress_unreadable_slot_count"]==0;
@@ -530,7 +532,7 @@ fn candidate(root:&Path,id:&str,name:&str,family:&str,exe:Option<PathBuf>,
     let three=complete&&!native&&crate::vault_core::scan_three(&save).ok().is_some_and(|rows|
         crate::vault_core::validate_three_set(rows.keys().map(String::as_str)).ok().flatten()==Some(crate::vault_core::Family::Native));
     let migration=exact&&image.is_some()&&(native||clean);
-    let selectable=migration&&native;
+    let selectable=migration&&(native||initialized);
     let ambiguous=!ordinary&&!missing || count.is_none() || count.is_some_and(|n|n>1);
     let reason=if migration {"preflight_required"}else if ambiguous{"unsafe_or_multiple_profiles"}else if missing{"saves_not_created"}
         else if id=="victory-family"{"shared_runner_root"}else if !exact{"runner_unverified"}else if image.is_none(){"build_unverified"}

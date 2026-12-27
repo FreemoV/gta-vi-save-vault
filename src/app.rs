@@ -513,12 +513,8 @@ impl App {
             // newest save header is invalid or the profile is empty.
             // Empty ordinary targets may be imported only after a reliable
             // snapshot of all known possible hosts confirms they are idle.
-            if !stats::probe_manual_closed(save).map_err(|_| ApiError::conflict(
-                if crate::runner_discovery::is_extended_path(save) {
-                    "Close all game runners and launchers. The selected native profile must be independently verified."
-                } else {
-                    "The game host or selected native profile could not be verified closed."
-                }
+            if !stats::probe_manual_closed(save).map_err(|e| ApiError::conflict(
+                format!("Game/runner safety check: {e}")
             ))? {
                 return Err(ApiError::conflict("Close the game host before transferring saves."));
             }
@@ -687,7 +683,7 @@ impl App {
         }
         // Presentation-only snapshot: never read save files, archive history,
         // provider tokens or remote contents. Action buttons remain disabled.
-        json!({"partial":true,"config":cfg.public_json(),"onboarding":onboarding,"files":[],"snapshots":[],"warnings":[],
+        json!({"partial":true,"recoveryAvailable":self.native_windows&&!self.synthetic&&self.default_config,"config":cfg.public_json(),"onboarding":onboarding,"files":[],"snapshots":[],"warnings":[],
                 "watchSupported":if cfg.restore_pending{Some(false)}else{s.watch_supported},"appVersion":env!("CARGO_PKG_VERSION"),
                 "watcher":s.watcher,"sync":self.flags(cfg,sync),"auth":self.auth(&cfg.provider)})
     }
@@ -724,7 +720,7 @@ impl App {
         let mut onboarding = s.onboarding.clone();
         onboarding["required"] = json!(!cfg.setup_complete);
         onboarding["canCancel"] = json!(s.setup_can_cancel);
-        json!({"config":cfg.public_json(),"onboarding":onboarding,"files":files,"snapshots":snapshots,"warnings":warnings,
+        json!({"recoveryAvailable":self.native_windows&&!self.synthetic&&self.default_config,"config":cfg.public_json(),"onboarding":onboarding,"files":files,"snapshots":snapshots,"warnings":warnings,
                "watchSupported":if cfg.restore_pending{Some(false)}else{s.watch_supported},"appVersion":env!("CARGO_PKG_VERSION"),
                "watcher":s.watcher,"sync":self.sync_status(cfg),"auth":self.auth(&cfg.provider)})
     }
@@ -1431,6 +1427,10 @@ impl Backend for App {
                 Ok(view)
             }
             "auth-status" => Ok(self.auth(&s.cfg.provider)),
+            "recovery-list" => {
+                self.migration_allowed(&s,false)?;
+                crate::runner_transfer::recovery_list().map_err(bad)
+            },
             "runner-list" => {
                 self.migration_allowed(&s,false)?;
                 let rows=crate::runner_discovery::candidates();
@@ -1474,6 +1474,28 @@ impl Backend for App {
         match name {
             "config" => self.update(&mut s, body),
             "runner-preflight" | "runner-transfer" | "runner-backup" | "runner-convert" | "runner-publish" => self.migration(&mut s,name,body),
+            "recovery-preflight" | "recovery-restore" => {
+                let apply=name=="recovery-restore";
+                self.migration_allowed(&s,apply)?;
+                if apply{keys(&body,&["path","fingerprint","confirm"])?;if !yes(&body,"confirm")?{return Err(ApiError::bad("Confirm restoring the selected backup."));}}
+                else{keys(&body,&["path"])?;}
+                let origin=PathBuf::from(config::clean_path(text(&body,"path")?,true)?);
+                let destination=self.migration_endpoint(&s.cfg.save_dir,true)?;
+                if !apply{return crate::runner_transfer::recovery_preflight(&origin,&destination).map_err(bad);}
+                if s.cfg.watch_enabled{return Err(ApiError::bad("Switch to manual sync before recovering another backup."));}
+                if s.cfg.pending(){return Err(ApiError::conflict(review_message()));}
+                let fingerprint=text(&body,"fingerprint")?;
+                if !hash(fingerprint){return Err(ApiError::bad("Run compatibility check again."))}
+                self.closed_game(&s.cfg)?;
+                self.invalidate_stats(&mut s);
+                let safety=self.migration_safety_dir()?;
+                let mut guard=||{
+                    match stats::probe_migration_processes_closed(){Ok(true)=>Ok(()),_=>Err(vault_core::VaultError("Close all game runners and launchers before restoring.".into()))}
+                };
+                let result=crate::runner_transfer::recovery_restore(&origin,&destination,&safety,fingerprint,&mut guard).map_err(bad)?;
+                s.reset();self.wake_watcher();
+                Ok(result)
+            },
             "setup-cancel" => self.cancel_setup(&mut s, body),
             "backup" | "restore" | "import" | "push" | "pull" | "resolve" | "export-config"
             | "photo-config"

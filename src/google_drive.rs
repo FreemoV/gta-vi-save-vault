@@ -69,7 +69,7 @@ impl Transport for GoogleTransport {
             let (archive,manifest)=match c::download_bytes(self,work,&receipt.id,d){Ok(r)=>r,Err(e)if e.0==c::STALE=>continue,Err(e)=>return Err(e)};
             let(post,pv)=self.fresh_get(&receipt.id,d)?;high=high.max(pv.unwrap_or(0));let Some(post)=post else{continue};if post.version!=Some(high){continue}
             let(final_list,lv)=self.fresh_list(old,&receipt.id,d)?;let(final_get,gv)=self.fresh_get(&receipt.id,d)?;high=high.max(lv.unwrap_or(0)).max(gv.unwrap_or(0));let(Some(final_list),Some(final_get))=(final_list,final_get)else{continue};
-            if final_list==final_get&&final_get.version==Some(high)&&(final_get==post&&post==got||final_get.sha.as_deref()==Some(&d.sha)){return Ok(Candidate{meta:final_get,archive,manifest,sha:d.sha.clone()})}
+            if final_list==final_get&&final_get.version==Some(high)&&(final_get==post&&post==got||final_get.sha.as_deref()==Some(&d.sha)){return Ok(Candidate{meta:final_get,restore_archive:None,archive,manifest,sha:d.sha.clone()})}
         }v::fail("Google Drive upload exists or may still be settling. Refresh before retrying; no prior archive was removed.")
     }
 }

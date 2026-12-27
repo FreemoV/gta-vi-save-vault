@@ -18,6 +18,15 @@ await cmd('Page.enable');await cmd('Runtime.enable');await cmd('Network.enable')
 await cmd('Emulation.setDeviceMetricsOverride',{width:1280,height:850,deviceScaleFactor:1,mobile:false});
 await cmd('Page.navigate',{url:x.origin+'/#token='+('a'.repeat(43))});
 await wait("document.getElementById('main')?.getAttribute('aria-busy')==='false'&&!document.getElementById('open-migration')?.disabled",'migration action available');
+await wait("!document.getElementById('recovery-panel').hidden&&document.getElementById('recovery-versions').textContent.includes('336')&&!document.querySelector('.recovery-restore').disabled",'automatic recovery search sorts verified candidates');
+await ev("document.querySelector('.recovery-restore').click()");
+await wait("document.getElementById('confirm').open&&document.getElementById('dlg-body').textContent.includes('336')",'recovery requires explicit confirmation');
+await click('dlg-cancel');
+await wait("!document.getElementById('confirm').open&&!document.querySelector('.recovery-restore').disabled",'cancel recovery leaves controls intact');
+await ev("document.querySelector('.recovery-restore').click()");
+await wait("document.getElementById('confirm').open&&!document.getElementById('dlg-ok').disabled",'verified automatic conversion confirmation shown');
+await click('dlg-ok');
+await wait("!document.getElementById('confirm').open&&document.getElementById('main').getAttribute('aria-busy')==='false'",'confirmed recovery returns to sync');
 await click('open-migration');
 await wait("document.getElementById('migration-dialog').open&&document.getElementById('migration-from').options.length===4&&!document.getElementById('migration-rescan').disabled",'three auto-detected candidates');
 await wait("document.getElementById('migration-from').value==="+JSON.stringify(x.a)+"&&document.getElementById('migration-to').value===''&&document.getElementById('migration-transfer').disabled",'source selected, destination not auto-selected');

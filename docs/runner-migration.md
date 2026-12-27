@@ -1,6 +1,15 @@
 # Runner migration
 
-> 0.8.8 Preview compatibility guide. Conditional structural support is not a real in-game load/resave guarantee. The previous 0.8.7 Preview remains available.
+> 0.8.9 Preview compatibility guide. Conditional structural support is not a real in-game load/resave guarantee. The previous 0.8.8 Preview remains available.
+
+## Automatic recovery and cloud restore on a fresh or reset PC
+
+- Connect to the same cloud account, select the current runner's save root, and close the game and runner. The old runner is not required.
+- The Recovery panel scans up to 24 fixed Americas Launcher backup ZIPs and orders valid copies by actual latest SARC story timestamp/revision, not by ZIP creation date. A user-selected ZIP can also be inspected. Direct provider downloads of verified older three-member or raw launcher archives are normalized in a private temporary copy; the original remote bytes remain unchanged on download.
+- A compatible three-member source is automatically converted to the four-member layout by deriving only the existing manifest's two-blob count. The current supported runner, profile IDs and encrypted payload still have to pass preflight; restoring into an unverified three-member target or converting title build/profile identities is not implemented. No automatic push occurs.
+- If the runner has already created exactly one ordinary account/GUID directory pair with no save files, the matching cloud archive can be restored directly, without creating a dummy story save. The profile IDs must match; unsafe directories, partial containers and unsupported builds are rejected.
+- An empty profile cannot be uploaded as a backup. Pull never replaces the cloud copy. Check the last independent backup if local saves disappeared after a cleanup; shader cache is not game progress.
+- This is a local-file restore verification, not a guarantee of game loading. Never overwrite another profile or delete existing progress to work around a blocked restore.
 
 ## How to use
 1. Keep the original runner and saves in place. Start the new runner once and create its own save profile if needed. Close all game runners and launchers.

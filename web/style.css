@@ -1490,3 +1490,22 @@ body.social-club #migration-dialog footer.migration-actions{position:static;bott
 @media(max-width:600px){body.social-club #migration-dialog footer.migration-actions{padding:12px 18px 18px}}
 
 @media(min-height:800px){#migration-dialog{max-height:min(94dvh,880px)}}
+
+/* Recovery is part of the sync workspace, not a new theme. */
+.recovery-panel{padding:18px 20px;min-width:0}
+.recovery-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:12px}
+.recovery-head h2{margin:0 0 5px}
+.recovery-head p{margin:0;max-width:65ch}
+.recovery-status{font-size:.84rem;color:#e4cddd;margin:9px 0;overflow-wrap:anywhere}
+.recovery-versions{display:grid;gap:8px;margin:12px 0}
+.recovery-version{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:12px 14px;border:1px solid #6d526e;border-radius:12px;background:#30243c}
+.recovery-featured{background:linear-gradient(120deg,#35464b,#352c43);border-color:#78a7a5}
+.recovery-info{display:grid;gap:5px;min-width:0}
+.recovery-info>b{font-size:.83rem;color:#a7e8d7}
+.recovery-date{font-size:1.04rem;color:#fff0d0;font-variant-numeric:tabular-nums}
+.recovery-convert-tag{font-size:.78rem;color:#ffd2af}
+.recovery-restore{min-height:44px;white-space:normal;flex-shrink:0;max-width:46%}
+.recovery-more summary{padding:10px 0;color:#a7e8d7;cursor:pointer}
+.recovery-more .recovery-version{margin-top:7px}
+#recovery-pick{display:inline-flex;align-items:center;gap:8px;color:#a7e8d7;min-height:40px}
+@media(max-width:600px){.recovery-panel{padding:14px}.recovery-head,.recovery-version{flex-wrap:wrap}.recovery-restore{max-width:none;flex-basis:100%}}

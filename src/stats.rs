@@ -588,7 +588,8 @@ pub fn probe_manual_closed(save:&Path)->R<bool>{
     if crate::runner_discovery::is_extended_path(save){
         let row=crate::runner_discovery::candidate_for_path(save)
             .ok_or(StatsError("This runner save folder is no longer detected."))?;
-        if row["autoEligible"]!=true||row["readOnlyEligible"]!=true||row["migrationEligible"]!=true||
+        let initialized=crate::vault_core::empty_restore_profile(save).is_ok_and(|p|p.is_some());
+        if row["autoEligible"]!=true||(row["readOnlyEligible"]!=true&&!initialized)||row["migrationEligible"]!=true||
             ordinary(save,true).is_err(){return bad("The selected runner save folder is not verified for normal synchronization.")}
         return probe_migration_processes_closed()
     }
@@ -652,6 +653,15 @@ fn prepare_clean_target_at(save:&Path,bases:&[PathBuf],idle:impl FnOnce()->R<boo
     Ok(())
 }
 pub fn prepare_clean_target(save:&Path)->R<()>{
+    if crate::runner_discovery::is_extended_path(save){
+        let row=crate::runner_discovery::candidate_for_path(save).ok_or(StatsError("The chosen runner is no longer detected."))?;
+        if row["autoEligible"]!=true||row["restoreOnly"]!=true||row["migrationEligible"]!=true
+            ||!crate::vault_core::empty_restore_profile(save).is_ok_and(|p|p.is_some()){
+            return bad("The chosen initialized restore target is no longer verified. Refresh setup.")
+        }
+        if !probe_migration_processes_closed()?{return bad("Close the game before restoring saves.")}
+        return Ok(())
+    }
     prepare_clean_target_at(save,&local_bases(),||host_snapshot(None).map(|p|p.is_none()))
 }
 /// Read-only, bounded first-run discovery. Candidate source paths come only

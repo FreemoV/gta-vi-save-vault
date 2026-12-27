@@ -24,6 +24,7 @@ const GETS: &[&str] = &[
     "gallery",
     "auth-status",
     "runner-list",
+    "recovery-list",
 ];
 const POSTS: &[&str] = &[
     "config",
@@ -51,6 +52,8 @@ const POSTS: &[&str] = &[
     "runner-backup",
     "runner-convert",
     "runner-publish",
+    "recovery-preflight",
+    "recovery-restore",
 ];
 
 pub type ApiResult = Result<Value, ApiError>;
