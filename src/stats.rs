@@ -486,9 +486,13 @@ pub fn watch_supported(save:&Path)->bool{
 /// Basenames of known potential competing host processes are a safety
 /// block, never evidence of a compatible running session.
 fn potential_host(name:&str)->bool{
-    ["vodka.exe","vodka-continued.exe","kovak.exe","larp.exe","larp-znver5.exe","larp-alderlake.exe","darner.exe","victory.exe","victory-amd.exe","victory-nvidia.exe","sandbar.exe","revictory.exe",
+    // Native EXEs carry the version in the filename in SuspectPackage.
+    let lower=name.to_ascii_lowercase();
+    if lower.strip_prefix("suspect-native-").and_then(|s|s.strip_suffix(".exe"))
+        .is_some_and(|v|!v.is_empty()&&!v.contains(['/', '\\'])) {return true}
+    ["vodka.exe","vodka-continued.exe","vodka-native.exe","kovak.exe","larp.exe","larp-znver5.exe","larp-alderlake.exe","darner.exe","victory.exe","victory-amd.exe","victory-nvidia.exe","sandbar.exe","revictory.exe",
         "minixs.exe","jaxe.exe","clancy.exe","justcity.exe","leila.exe","kestrel-next.exe","revive-runtime.exe","darlinglucia.exe","kelvaroq-engine.exe","kelvaroq.exe","mandy.exe","palmline.exe","tequila.exe","coroq-engine.exe","revictory-rdna3.exe","bandaid.exe",
-        "foxhound.exe","suspect.exe","game_scarlett_master.exe","xenia.exe","xenia_canary.exe"].iter()
+        "merlin.exe","foxhound.exe","suspect.exe","suspect-classic.exe","suspect-native.exe","game_scarlett_master.exe","xenia.exe","xenia_canary.exe"].iter()
         .any(|n|name.eq_ignore_ascii_case(n))
 }
 fn classify_hosts(expected:&Path,rows:&[(String,Option<PathBuf>)])->R<Option<String>>{
@@ -753,6 +757,8 @@ fn discovery_at_with_roaming(bases:&[PathBuf],roaming:Option<&Path>)->Value{
         ambiguity|=row["ambiguous"]==true||(row["readOnlyEligible"]==true&&row["autoEligible"]!=true);
         candidates.push(row);
     }
+    crate::runner_discovery::restrict_moved_rows(&mut candidates,bases);
+    ambiguity|=candidates.iter().any(|r|r["ambiguous"]==true);
     candidates.sort_by(|a,b|a["path"].as_str().cmp(&b["path"].as_str()));
     let paths:Vec<_>=candidates.iter().filter(|c|c["autoEligible"]==true)
         .filter_map(|c|c["path"].as_str().map(str::to_owned)).collect();
@@ -1259,7 +1265,12 @@ pub fn read_stats(save_dir:&Path)->R<Value>{
             let sr=story_inner(save_dir)?;
             out.as_object_mut().unwrap().extend(sr.as_object().unwrap().clone());
             out["source"]=row["runnerName"].clone();
-            out["available"]=json!(sr["progress_percent"].is_number()||sr["best_progress_percent"].is_number());
+            let clock=crate::runner_discovery::launcher_counter(&row,roaming_data().as_deref());
+            if let Some(seconds)=clock{
+                out["playtime_seconds"]=json!(seconds);
+                out["playtime_source"]=json!("vodka_launcher");
+            }
+            out["available"]=json!(clock.is_some()||sr["progress_percent"].is_number()||sr["best_progress_percent"].is_number());
             out["last_saved_utc"]=sr["progress_saved_utc"].clone();
             out["latest_title"]=sr["current_save_title"].clone();
             return Ok(out)
@@ -2154,6 +2165,101 @@ mod tests{
         });
         assert!(raced.is_err());
         assert_eq!(fs::read(p.join("existing.sav")).unwrap(),b"keep");
+    }
+    #[test]fn americas369_moved_roots_do_not_target_previous_installation(){
+        let (_t,b,_)=default_fixture("vodka");
+        let default=b.join("vodka-continued");
+        let target=b.join("moved/continued");
+        let relocated=target.join("data/7952987A/saves");
+        for (root,daynum) in [(&default,3),(&target,5)] {
+            put(&root.join("vodka-continued.exe"),b"synthetic");
+            slot(&root.join("data/7952987A/saves"),1,1,&header_bytes(day(daynum),0.2,"C"),PROFILE_FIXTURE);
+        }
+        let title=b.join("title/game_scarlett_master.exe");put(&title,b"synthetic");
+        discovery_config(&b,&json!({"SelectedRunnerId":"vodka-continued","GameExe":title,"VodkaContinuedDir":target}));
+        let get=||discovery_at_with_roaming(std::slice::from_ref(&b),None);
+        let entries=get();let rows=entries["candidates"].as_array().unwrap();
+        let old=rows.iter().find(|r|r["runnerId"]=="vodka-continued").unwrap();
+        assert_eq!(old["reason"],"previous_install_location");assert_eq!(old["autoEligible"],false);
+        let new=rows.iter().find(|r|r["runnerId"]=="vodka-continued-moved").unwrap();
+        assert!(same_path(Path::new(new["path"].as_str().unwrap()),&relocated));assert_eq!(new["readOnlyEligible"],true);
+        assert!(new["titleImage"].is_null());assert_eq!(new["migrationEligible"],false);
+        assert_eq!(get()["paths"],json!([]));
+        // A stale local directory is not promoted if the configured target
+        // has vanished, is relative, or its config field has the wrong type.
+        for value in [json!("relative/ignored"),json!(b.join("missing")),json!(123)]{
+            discovery_config(&b,&json!({"SelectedRunnerId":"vodka-continued","GameExe":title,"VodkaContinuedDir":value}));
+            let r=get();assert!(!r["candidates"].as_array().unwrap().iter().any(|r|r["runnerId"]=="vodka-continued-moved"));
+            assert!(r["paths"].as_array().unwrap().is_empty());
+        }
+    }
+    #[test]fn americas369_moved_lmb_and_community_are_not_writable_or_double_counted(){
+        let (_t,b,_)=default_fixture("vodka");let root=b.join("adopted");
+        put(&root.join("bin/larp.exe"),b"synthetic");
+        let save=root.join("data/7952987A/saves");
+        slot(&save,1,1,&header_bytes(day(6),0.4,"C"),PROFILE_FIXTURE);
+        for (key,id) in [("LmbDir","lmb-moved"),("CnfCommunityFolder","larpcity-community-moved")]{
+            let mut cfg=json!({});cfg[key]=json!(root);discovery_config(&b,&cfg);
+            let d=discovery_at_with_roaming(std::slice::from_ref(&b),None);
+            let r=d["candidates"].as_array().unwrap().iter().find(|r|r["runnerId"]==id).unwrap();
+            assert!(same_path(Path::new(r["path"].as_str().unwrap()),&save));assert_eq!(r["migrationEligible"],false);assert!(r["titleImage"].is_null());
+        }
+        discovery_config(&b,&json!({"LmbDir":root,"CnfCommunityFolder":root}));
+        let d=discovery_at_with_roaming(std::slice::from_ref(&b),None);
+        let found:Vec<_>=d["candidates"].as_array().unwrap().iter().filter(|r|same_path(Path::new(r["path"].as_str().unwrap()),&save)).collect();
+        assert_eq!(found.len(),1);assert_eq!(found[0]["reason"],"overlapping_registrations");
+        assert_eq!(found[0]["autoEligible"],false);assert_eq!(found[0]["archiveEligible"],false);
+    }
+    #[test]fn tequila082_detects_registered_players_but_not_benchmark_or_names_as_paths(){
+        let (_t,b,_)=default_fixture("vodka");let roaming=b.join("roaming");
+        let title=roaming.join("app.tequila.launcher/data/7952987A");
+        put(&title.join("profiles.txt"),b"main\tblue\tPlayer 1\np2\tred\t../not-a-path\np2\tred\tDuplicate\nbenchmark\ta\tRun\np1234\ta\tBad\np7\ta\t \n../bad\ta\tBad\np10\tgreen\tPlayer");
+        for f in ["saves","profiles/p2/saves","profiles/p10/saves","profiles/p7/saves","profiles/p3/saves","profiles/benchmark/saves","profiles/p1234/saves"]{
+            slot(&title.join(f),1,1,&header_bytes(day(4),0.25,"Player"),PROFILE_FIXTURE);
+        }
+        let d=discovery_at_with_roaming(std::slice::from_ref(&b),Some(&roaming));
+        let rows:Vec<_>=d["candidates"].as_array().unwrap().iter().filter(|r|r["runnerId"]=="tequila-recompdev").collect();
+        assert_eq!(rows.len(),3);
+        for r in rows {assert!(r["titleImage"].is_null());assert_eq!(r["migrationEligible"],false);
+            assert!([title.join("saves"),title.join("profiles/p2/saves"),title.join("profiles/p10/saves")].iter().any(|p|same_path(p,Path::new(r["path"].as_str().unwrap()))));}
+        assert!(d["paths"].as_array().unwrap().is_empty());
+    }
+    #[test]fn vodka114_launcher_counter_uses_only_bound_config_no_sum_and_no_writes(){
+        let (_t,b,p)=default_fixture("vodka");let host=b.join("vodka/vodka-continued.exe");
+        put(&host,b"fixture");put(&b.join("vodka/vodka-continued-launcher.exe"),b"fixture");
+        let game=b.join("game");put(&game.join("game_scarlett_master.exe"),b"fixture");
+        slot(&p,1,1,&header_bytes(day(4),0.2,"Clock"),PROFILE_FIXTURE);
+        let roaming=b.join("roaming");let home=roaming.join("app.skuza.vodka");let beside=b.join("vodka");
+        let cfg=json!({"paths":{"larpExe":host,"dataDir":beside.join("data"),"gameDir":game}});
+        let clock=|total|json!({"version":1,"totalSeconds":total,"lastSessionSeconds":60});
+        for (root,total) in [(&beside,36000),(&home,2580)]{
+            put_json(&root.join("launcher-config.json"),&cfg);put_json(&root.join("playtime.json"),&clock(total));
+        }
+        let get=||{
+            let d=discovery_at_with_roaming(std::slice::from_ref(&b),Some(&roaming));
+            let r=d["candidates"].as_array().unwrap().iter().find(|r|r["path"]==json!(p)).unwrap();
+            crate::runner_discovery::launcher_counter(r,Some(&roaming))
+        };
+        assert_eq!(get(),Some(36000));
+        put_json(&beside.join("playtime.json"),&json!({"version":2,"totalSeconds":36000,"lastSessionSeconds":60}));
+        assert_eq!(get(),None); // do not fall back to unrelated clock
+        fs::remove_file(beside.join("launcher-config.json")).unwrap();assert_eq!(get(),Some(2580));
+        put_json(&home.join("launcher-config.json"),&json!({"paths":{"larpExe":host,"dataDir":b.join("wrong"),"gameDir":game}}));
+        assert_eq!(get(),None);
+        assert_eq!(fs::read(home.join("playtime.json")).unwrap(),serde_json::to_vec(&clock(2580)).unwrap());
+    }
+    #[test]fn suspect_classic_native_and_host_guards(){
+        let (_t,b,_)=default_fixture("vodka");
+        for (root,id) in [("suspect-classic","suspect-classic"),("suspect-native","suspect-native"),
+            ("Suspect/classic","suspect-package-classic"),("Suspect/native","suspect-package-native"),
+            ("Suspect","suspect-standalone-classic"),("Suspect/native/home","suspect-standalone-native")]{
+            slot(&documented_root(&b,root),1,1,&header_bytes(day(4),0.5,"Suspect"),PROFILE_FIXTURE);
+            let d=discovery_at_with_roaming(std::slice::from_ref(&b),None);
+            let r=d["candidates"].as_array().unwrap().iter().find(|r|r["runnerId"]==id).unwrap();
+            assert_eq!(r["autoEligible"],false);assert!(r["titleImage"].is_null());
+        }
+        for n in ["vodka-native.exe","Suspect-Classic.exe","Suspect-Native-4.1.1.exe"]{assert!(potential_host(n))}
+        for n in ["vodka-native.txt","Suspect-Native-a.dll","unrelated.exe"]{assert!(!potential_host(n))}
     }
     #[test]fn detects_community_and_victory_as_distinct_explicit_candidates(){
         let (_t,b,p)=default_fixture("vodka");

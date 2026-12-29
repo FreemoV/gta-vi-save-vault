@@ -4,15 +4,16 @@
 
 A lightweight Windows utility for syncing compatible GTA VI save files and browsing local game statistics.
 
-[**Download 0.8.9 Preview for Windows (.exe)**](https://github.com/FreemoV/gta-vi-save-vault/releases/download/0.8.9-preview/Vice-City-Save-Vault.exe) · [Release notes](https://github.com/FreemoV/gta-vi-save-vault/releases/tag/0.8.9-preview) · [0.8.8 Preview (previous build)](https://github.com/FreemoV/gta-vi-save-vault/releases/tag/0.8.8-preview) · [Русский](#по-русски)
+[**Download 0.9.0 Preview for Windows (.exe)**](https://github.com/FreemoV/gta-vi-save-vault/releases/download/0.9.0-preview/Vice-City-Save-Vault.exe) · [Release notes](https://github.com/FreemoV/gta-vi-save-vault/releases/tag/0.9.0-preview) · [0.8.9 Preview (previous build)](https://github.com/FreemoV/gta-vi-save-vault/releases/tag/0.8.9-preview) · [Русский](#по-русски)
 
 ![Cloud synchronization](docs/screenshots/sync.png)
 
 ## Features
 
-- **Cloud sync:** Yandex Disk or local storage; Google Drive support is retained, but this 0.8.9 public preview does not bundle a fresh Google Desktop registration.
+- **Cloud sync:** Yandex Disk or local storage; Google Drive support is retained, but this 0.9.0 public preview does not bundle a fresh Google Desktop registration.
 - **Restore on another PC:** explicit import into a compatible save folder, with conflict checks and recovery.
 - **Runner migration:** discover registered runner save roots, verify compatible profiles and preserve original progress. The ZIP converter creates self-contained, validated archives without the old runner. [Compatibility guide](docs/runner-migration.md).
+- **New runner layouts:** VODKA Continued 1.1.4 Native and Legacy share one save tree. Recognizes registered moved installations, separate Suspect Classic/Native saves, Tequila player profiles and MERLIN's default install. Discovery alone does not permit direct restore. [What's new](docs/release-notes-v0.9.0-preview.md).
 - **Game statistics:** 333 mapped metrics, progress, activities, character profiles, cash/stash/shared bank, relationship and fitness.
 - **Portable:** one native Windows x64 EXE, Rust, automatic profile detection and optional after-exit sync.
 
@@ -47,18 +48,19 @@ A lightweight Windows utility for syncing compatible GTA VI save files and brows
 
 **Vice City Save Vault** — нативная Windows x64 утилита для облачного переноса совместимых сохранений и просмотра локальной статистики.
 
-[**Скачать 0.8.9 Preview (.exe)**](https://github.com/FreemoV/gta-vi-save-vault/releases/download/0.8.9-preview/Vice-City-Save-Vault.exe) · [0.8.8 для отката](https://github.com/FreemoV/gta-vi-save-vault/releases/tag/0.8.8-preview)
+[**Скачать 0.9.0 Preview (.exe)**](https://github.com/FreemoV/gta-vi-save-vault/releases/download/0.9.0-preview/Vice-City-Save-Vault.exe) · [0.8.9 для отката](https://github.com/FreemoV/gta-vi-save-vault/releases/tag/0.8.9-preview)
 
 - Яндекс Диск и локальное хранилище. Код Google Drive сохранён, но новый вход Google в публичном EXE не настроен.
 - Старый раннер не нужен для конвертации ранее сохранённого проверенного ZIP. 3 → 4 файла: только подтверждённый счётчик, без изменения игрового содержимого или профиля. Публикация отдельного архива в пустое хранилище; отличающийся облачный архив не заменяется.
 - 4 → 3 файла: отдельный legacy ZIP, не автоматический импорт в раннер.
 - Проверяемое прямое восстановление: выделенные Vodka, Vodka Continued, Vodka-RDNA, LarpCity Community, CNF original/AMD — только при совпадении профиля и поддерживаемой сборки и проверенном содержимом. На новом ПК один раз создайте соответствующий профиль в целевом раннере.
+- VODKA Continued 1.1.4: Native и Legacy используют один прогресс. Переехавшая установка не превращает старую папку в цель восстановления. Время лаунчера выводится отдельно от времени сюжета. Различаются профили Tequila, Classic/Native у Suspect и обычная установка MERLIN.
 - Остальные обнаруженные раннеры (Darner, VIctory, LMB, Tequila и другие) — обнаружение и архивирование только при подтверждённой структуре. Не заявляется универсальная совместимость. [Полный список и ограничения](docs/runner-migration.md).
 
 Перед переносом закройте игру и сохраните независимую резервную копию. Реальная загрузка и пересохранение в игре не подтверждены.
 
 ## Project
 
-[Feedback & feature requests](https://github.com/FreemoV/gta-vi-save-vault/issues) · [Privacy](https://freemov.github.io/gta-vi-save-vault/privacy.html) · [Security](SECURITY.md) · [Build guide](docs/build.md) · [Verification](docs/release-notes-v0.8.9-preview.md)
+[Feedback & feature requests](https://github.com/FreemoV/gta-vi-save-vault/issues) · [Privacy](https://freemov.github.io/gta-vi-save-vault/privacy.html) · [Security](SECURITY.md) · [Build guide](docs/build.md) · [Verification](docs/release-notes-v0.9.0-preview.md)
 
-Independent project. Not affiliated with Rockstar Games or Take-Two Interactive. Does not provide a game download, game binaries, save conversion or official GTA VI PC compatibility.
+Independent project. Not affiliated with Rockstar Games or Take-Two Interactive. Does not provide game downloads, game binaries or official GTA VI PC compatibility. Supported archive layout changes do not convert game builds or account identities.

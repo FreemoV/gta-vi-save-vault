@@ -28,8 +28,15 @@ await wait("document.getElementById('confirm').open&&!document.getElementById('d
 await click('dlg-ok');
 await wait("!document.getElementById('confirm').open&&document.getElementById('main').getAttribute('aria-busy')==='false'",'confirmed recovery returns to sync');
 await click('open-migration');
-await wait("document.getElementById('migration-dialog').open&&document.getElementById('migration-from').options.length===4&&!document.getElementById('migration-rescan').disabled",'three auto-detected candidates');
+await wait("document.getElementById('migration-dialog').open&&document.getElementById('migration-from').options.length===7&&!document.getElementById('migration-rescan').disabled",'six auto-detected candidates');
 await wait("document.getElementById('migration-from').value==="+JSON.stringify(x.a)+"&&document.getElementById('migration-to').value===''&&document.getElementById('migration-transfer').disabled",'source selected, destination not auto-selected');
+await change('migration-from',x.d);
+await wait("/moved install|после переноса/i.test(document.getElementById('migration-from-note').textContent)&&document.getElementById('migration-transfer').disabled",'relocated target is clearly marked as backup only');
+await change('migration-from',x.e);
+await wait("/p2/.test(document.getElementById('migration-from-note').textContent)&&document.getElementById('migration-transfer').disabled",'secondary Tequila player is identified');
+await change('migration-from',x.f);
+await wait("/previous install|прежняя установка/i.test(document.getElementById('migration-from-note').textContent)&&document.getElementById('migration-transfer').disabled",'old installation is not an implicit destination');
+await change('migration-from',x.a);
 await click('migration-convert-three');
 await wait("document.getElementById('migration-details').textContent.includes('legacy.zip')&&document.getElementById('migration-publish').hidden&&document.getElementById('migration-transfer').disabled",'legacy export cannot be published or restored');
 await click('migration-convert-four');

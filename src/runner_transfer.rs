@@ -677,7 +677,11 @@ fn recovery_choice(r:&RecoveryArchive,path:&Path)->Value{
 }
 fn launcher_backup_name(s:&str)->bool{
     let Some(t)=s.strip_prefix("backup-").and_then(|s|s.strip_suffix(".zip")) else{return false};
-    t.len()==15&&t.as_bytes()[8]==b'-'&&t.bytes().enumerate().all(|(i,b)|i==8||b.is_ascii_digit())
+    // SaveBackupStore adds "-2", "-3", ... if two saves land in one UTC second.
+    let (stamp,suffix)=match t.get(..15){Some(stamp)=>(stamp,&t[15..]),None=>return false};
+    let counter=suffix.is_empty()||suffix.strip_prefix('-').is_some_and(|n|
+        !n.starts_with('0')&&n.bytes().all(|c|c.is_ascii_digit())&&n.parse::<i32>().is_ok_and(|v|v>=2));
+    counter&&stamp.as_bytes()[8]==b'-'&&stamp.bytes().enumerate().all(|(i,b)|i==8||b.is_ascii_digit())
 }
 pub(crate) fn recovery_list_at(bases:&[PathBuf])->VaultResult<Value>{
     use std::fs;
@@ -995,7 +999,7 @@ pub(crate) mod tests {
         let mut data=fs::read(newer.join("0")).unwrap();let mut header=fs::read(newer.join("1")).unwrap();
         put64(&mut data,0x20,1_735_776_000);put32(&mut data,0x160,0);let sum=checksum(&data[..HEADER_SIZE]);put32(&mut data,0x160,sum);
         put64(&mut header,16,1_735_776_000);fs::write(newer.join("0"),&data).unwrap();fs::write(newer.join("1"),&header).unwrap();
-        let oldzip=backups.join("backup-20261227-065332.zip");let newzip=backups.join("backup-20261226-140438.zip");
+        let oldzip=backups.join("backup-20261227-065332.zip");let newzip=backups.join("backup-20261226-140438-2.zip");
         raw_launcher_zip(&oldzip,&old.save_root,false);
         fs::remove_file(newer.join("blobs")).unwrap();raw_launcher_zip(&newzip,&new.save_root,true);
         let hash=v::digest(&newzip,v::MAX_ARCHIVE,None).unwrap();
@@ -1010,6 +1014,11 @@ pub(crate) mod tests {
         assert_eq!(v::digest(&newzip,v::MAX_ARCHIVE,None).unwrap(),hash);
         let target=endpoint(t.path(),"unknown-target");fs::create_dir_all(target.save_root.join(P)).unwrap();
         assert_eq!(recovery_preflight(&newzip,&target).unwrap()["canRestore"],false);
+    }
+    #[test]fn recovery_recognizes_exact_americas_collision_suffix(){
+        for n in ["backup-20261229-213400.zip","backup-20261229-213400-2.zip","backup-20261229-213400-10.zip"]{assert!(launcher_backup_name(n))}
+        for n in ["backup-20261229-213400-1.zip","backup-20261229-213400-01.zip","backup-20261229-213400-.zip",
+            "backup-20261229-213400-2.tmp","backup-20261229-213400-xyz.zip","backup-20261229-213400-99999999999.zip"]{assert!(!launcher_backup_name(n))}
     }
     #[test]fn raw_launcher_backup_with_arbitrary_path_is_rejected(){
         use std::io::Write;

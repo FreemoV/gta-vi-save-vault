@@ -1038,6 +1038,9 @@ impl App {
             .ok_or_else(|| ApiError::conflict("This runner profile is no longer detected. Search again."))?;
         let runner = row["runnerId"].as_str().filter(|s| !s.is_empty())
             .ok_or_else(|| ApiError::bad("The runner identity is not verified."))?;
+        if row["reason"] == "overlapping_registrations" {
+            return Err(ApiError::conflict("Multiple runner registrations point to this folder. Resolve the overlap and rescan."));
+        }
         if transfer && row["migrationEligible"] != true {
             return Err(ApiError::conflict("This runner is detected but not verified for direct migration. Keep a backup of the original profile."));
         }

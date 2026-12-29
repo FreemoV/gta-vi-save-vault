@@ -8,8 +8,14 @@ A=r"C:\Demo\Vodka\data\7952987A\saves"
 B=r"C:\Demo\LarpCity\data\7952987A\saves"
 C=r"C:\Demo\VIctory\data\7952987A\saves"
 rows=[dict(path=A,runnerId="vodka",runnerName="Vodka",readOnlyEligible=True,migrationEligible=True),dict(path=B,runnerId="larpcity-community",runnerName="LarpCity Community",readOnlyEligible=True,migrationEligible=True),dict(path=C,runnerId="victory-family",runnerName="VIctory / Suspect",readOnlyEligible=True,migrationEligible=False)]
+D=r"C:\Demo\Moved LMB\data\7952987A\saves"
+E=r"C:\Demo\Tequila\data\7952987A\profiles\p2\saves"
+F=r"C:\Demo\Previous\data\7952987A\saves"
+rows.extend([dict(path=D,runnerId="lmb-moved",runnerName="LMB",reason="relocated_archive_only",readOnlyEligible=True,migrationEligible=False),
+             dict(path=E,runnerId="tequila-recompdev",runnerName="Tequila (p2)",runnerPlayerId="p2",readOnlyEligible=True,migrationEligible=False),
+             dict(path=F,runnerId="vodka-continued",runnerName="Vodka Continued",reason="previous_install_location",readOnlyEligible=True,migrationEligible=False)])
 summary=dict(hash="a"*64,files=12,bytes=351412,createdAt="2026-12-24T11:00:00Z",latestSaveAt="2026-12-24T11:00:00Z")
-state=dict(appVersion="0.8.9",recoveryAvailable=True,config=dict(saveDir=A,vaultDir=r"C:\Demo\Vault",provider="local",watchEnabled=False,historyEnabled=False,processName="",setupComplete=True),onboarding=dict(required=False,canCancel=True,paths=[A],candidates=[],status="unique",defaultVaultDir=r"C:\Demo\Vault"),files=[],snapshots=[],warnings=[],watchSupported=False,watcher=dict(status="off"),sync=dict(state="same",local=summary,cloud=summary,canPull=True,canPush=True,candidates=[],canResolve=False,restorePending=False),auth=dict(provider="local",connected=False,configured=False))
+state=dict(appVersion="0.9.0",recoveryAvailable=True,config=dict(saveDir=A,vaultDir=r"C:\Demo\Vault",provider="local",watchEnabled=False,historyEnabled=False,processName="",setupComplete=True),onboarding=dict(required=False,canCancel=True,paths=[A],candidates=[],status="unique",defaultVaultDir=r"C:\Demo\Vault"),files=[],snapshots=[],warnings=[],watchSupported=False,watcher=dict(status="off"),sync=dict(state="same",local=summary,cloud=summary,canPull=True,canPush=True,candidates=[],canResolve=False,restorePending=False),auth=dict(provider="local",connected=False,configured=False))
 recovery_path=r"C:\Demo\AmericasLauncher\save-backups\backup-20261226-140438.zip"
 recovery=dict(path=recovery_path,sourceLayout="launcher-three",converted=True,latestSaveAt="2026-12-26T13:58:26Z",revision=336,files=12,bytes=367124)
 requests=[]
@@ -73,7 +79,7 @@ def main():
                 if f.exists():break
                 if proc.poll() is not None:raise AssertionError("headless Edge exited")
                 time.sleep(.1)
-            args=dict(port=int(f.read_text().splitlines()[0]),origin=f"http://127.0.0.1:{s.server_port}",a=A,b=B,c=C,screenshot=os.environ.get("VAULT_MIGRATION_SCREENSHOT",str(t/"migration-demo.png")))
+            args=dict(port=int(f.read_text().splitlines()[0]),origin=f"http://127.0.0.1:{s.server_port}",a=A,b=B,c=C,d=D,e=E,f=F,screenshot=os.environ.get("VAULT_MIGRATION_SCREENSHOT",str(t/"migration-demo.png")))
             result=subprocess.run(["node",str(Path(__file__).with_suffix('.mjs'))],input=json.dumps(args),encoding="utf-8",capture_output=True,timeout=80)
             print(result.stdout.strip());print(result.stderr.strip())
             if result.returncode:raise AssertionError("wizard UI test failed")

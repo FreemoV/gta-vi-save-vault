@@ -1,6 +1,17 @@
 # Runner migration
 
-> 0.8.9 Preview compatibility guide. Conditional structural support is not a real in-game load/resave guarantee. The previous 0.8.8 Preview remains available.
+> 0.9.0 Preview compatibility guide. Conditional structural support is not a real in-game load/resave guarantee. The previous 0.8.9 Preview remains available.
+
+## December runner update (0.9.0)
+
+- **VODKA Continued 1.1.4 Stable:** Native and Legacy use the same configured data directory. Do not select or create another native save or import shader/cache data. While `vodka-native.exe` is running, restore is blocked. Where an exact standalone host, config and data root are bound, a valid v1 `playtime.json` in that launcher's config directory supplies a separately labelled local launcher time. It is not a story counter and is never added to another clock or written into saves.
+- **Americas Launcher 3.6.9:** bounded discovery reads `VodkaContinuedDir`, `LmbDir` and `CnfCommunityFolder` in its normal LocalAppData config. A moved root requires an ordinary absolute installation, its expected executable marker and a matching title save tree; it is not automatically writable. Old, inaccessible, shared/junction and overlapping registrations are not promoted to current destinations. A portable Americas Launcher on an arbitrary disk is not located by a drive-wide scan. Backup ZIPs with same-second suffixes such as `-2.zip` are considered; their names never determine story progress.
+- **recompdev/Tequila 0.8.2:** on supported registered roots, main shares the classic save, and up to eight registered players are distinguished by a bounded ID, not their nickname. Only actual registered `profiles/<id>/saves` appear as separate archival candidates. Benchmark, missing and unregistered profiles are not offered. Custom portable roots are not searched automatically.
+- **Suspect 3.1.1:** standalone Classic uses `%LOCALAPPDATA%/Suspect/data/7952987A/saves`; standalone Native uses `%LOCALAPPDATA%/Suspect/native/home/data/7952987A/saves`. Americas-managed `suspect-classic`, `suspect-native`, `Suspect/classic` and `Suspect/native` data roots are examined separately. These are preservation candidates, not verified cross-renderer destinations. The launcher's local copy libraries are not live saves.
+- **MERLIN 0.0.1:** recognize the default `C:/Games/MERLIN/runner/data/7952987A/saves` only with the ordinary `runner/bin/merlin.exe` marker. The benchmark fixture is not a save source. Other installation paths are not automatically discovered. MERLIN and the two earlier Tequila families are distinct.
+- **No new direct-write formats:** freshly recognized families or player slots are available for inspection/archival backup only when their physical format is accepted. Self-contained cloud restore, profile matching, rollback and opt-in sync still use the existing checks. No live game or provider is needed for the synthetic verification suite.
+
+[Tagged primary sources and release notes](release-notes-v0.9.0-preview.md).
 
 ## Automatic recovery and cloud restore on a fresh or reset PC
 

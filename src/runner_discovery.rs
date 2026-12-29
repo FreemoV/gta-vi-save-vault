@@ -31,6 +31,14 @@ const LOCAL_CATALOG:&[CatalogRoot]=&[
     CatalogRoot{path:"darner",id:"darner-family",name:"Darner",family:"victory",evidence:"launcher_default"},
     CatalogRoot{path:"VIctoryBogdy",id:"victory-bogdy",name:"VIctory Bogdy",family:"victory",evidence:"launcher_default"},
     CatalogRoot{path:"larp-more-better",id:"lmb",name:"Larp More Better (LMB)",family:"larp",evidence:"launcher_default"},
+    // Americas Launcher v3.6.9 recognizes both dedicated Suspect installations.
+    CatalogRoot{path:"suspect-classic",id:"suspect-classic",name:"Suspect Classic",family:"victory",evidence:"launcher_default"},
+    CatalogRoot{path:"suspect-native",id:"suspect-native",name:"Suspect Native",family:"victory",evidence:"launcher_default"},
+    CatalogRoot{path:"Suspect/classic",id:"suspect-package-classic",name:"Suspect Classic (package)",family:"victory",evidence:"launcher_default"},
+    CatalogRoot{path:"Suspect/native",id:"suspect-package-native",name:"Suspect Native (package)",family:"victory",evidence:"launcher_default"},
+    // Standalone Suspect 3.1.1 uses different homes than Americas-managed copies.
+    CatalogRoot{path:"Suspect",id:"suspect-standalone-classic",name:"Suspect Classic (standalone)",family:"victory",evidence:"documented_standalone"},
+    CatalogRoot{path:"Suspect/native/home",id:"suspect-standalone-native",name:"Suspect Native (standalone)",family:"victory",evidence:"documented_standalone"},
     CatalogRoot{path:"revictory",id:"revictory",name:"ReVIctory",family:"victory",evidence:"launcher_default"},
     CatalogRoot{path:"CNF-Larp",id:"cnf-original",name:"Original CNF",family:"larp",evidence:"launcher_default"},
     CatalogRoot{path:"CNF-Larp-AMD",id:"cnf-amd",name:"CNF-Larp AMD",family:"larp",evidence:"launcher_default"},
@@ -78,9 +86,10 @@ pub(crate) fn preservation_family(id:&str)->Option<&'static str>{
     match id{
         "victory-family"=>Some("victory"),
         "vodka"|"vodka-legacy"|"vodka-rdna"|"vodka-continued"|"vodka-continued-in-place"|"vodka-continued-roaming"=>Some("vodka"),
-        "larpcity-community"=>Some("larp"),
+        "larpcity-community"|"larpcity-community-moved"|"lmb-moved"=>Some("larp"),
+        "vodka-continued-moved"=>Some("vodka"),
         "kovak-family"=>Some("kovak"),
-        "tequila-neon-default"|"tequila-userdata"=>Some("larp"),
+        "tequila-neon-default"|"tequila-userdata"|"merlin-default"=>Some("larp"),
         _=>LOCAL_CATALOG.iter().chain(ROAMING_CATALOG).find(|r|r.id==id).map(|r|r.family)
     }
 }
@@ -97,6 +106,71 @@ fn is_absent(path: &Path) -> bool {
 fn config_at(base: &Path)->Option<Value> {
     stats::json_file(&base.join("AmericasLauncher/config.json"), 256*1024)
 }
+
+// Americas Launcher v3.6.9 designates three movable runner installations.
+// The explicit destination is an archive source, never a new proof of title,
+// account, save format, or active game. Never search drives or run binaries.
+struct MoveSpec {
+    field: &'static str, fixed: &'static str, id: &'static str,
+    label: &'static str, family: &'static str, binaries: &'static [&'static str],
+}
+const MOVES: [MoveSpec; 3] = [
+    MoveSpec {field:"VodkaContinuedDir",fixed:CONTINUED_ROOT,id:"vodka-continued-moved",
+        label:"Vodka Continued",family:"vodka",binaries:&[CONTINUED_EXE]},
+    MoveSpec {field:"LmbDir",fixed:"larp-more-better",id:"lmb-moved",
+        label:"Larp More Better (LMB)",family:"larp",binaries:&["larp.exe","bin/larp.exe"]},
+    MoveSpec {field:"CnfCommunityFolder",fixed:LARP_ROOT,id:"larpcity-community-moved",
+        label:"LarpCity Community",family:"larp",binaries:&["bin/larp.exe"]},
+];
+fn moved_path(base:&Path, cfg:Option<&Value>, spec:&MoveSpec)->Option<PathBuf>{
+    let raw=cfg?.get(spec.field)?.as_str()?;
+    let p=Path::new(raw);
+    if raw.is_empty() || raw.trim()!=raw || !stats::local_volume(p) ||
+        p.parent().is_none() || same_path(p,&base.join(spec.fixed)) {return None}
+    Some(p.to_owned())
+}
+fn stale_default(base:&Path, cfg:Option<&Value>, spec:&MoveSpec)->bool{
+    cfg.is_some_and(|c|path_override(c,spec.field,&base.join(spec.fixed)))
+}
+fn restrict_row(row:&mut Value,reason:&str){
+    row["migrationEligible"]=json!(false);row["autoEligible"]=json!(false);
+    row["processVerified"]=json!(false);row["processName"]=Value::Null;
+    row["processSuggestion"]=Value::Null;row["titleImage"]=Value::Null;
+    row["titleImageEvidence"]=Value::Null;row["reason"]=json!(reason);
+    row["restoreOnly"]=json!(false);row["createOnFinish"]=json!(false);
+}
+pub(crate) fn restrict_moved_rows(rows:&mut Vec<Value>,bases:&[PathBuf]){
+    for base in bases.iter().take(2){
+        let cfg=config_at(base);let doc=cfg.as_ref();
+        for spec in &MOVES{
+            if !stale_default(base,doc,spec){continue}
+            let fixed=save_root(&base.join(spec.fixed));
+            let moved=moved_path(base,doc,spec).map(|p|save_root(&p));
+            for row in rows.iter_mut(){
+                let Some(p)=row["path"].as_str().map(PathBuf::from) else {continue};
+                if protected_root_matches(&p,&fixed){restrict_row(row,"previous_install_location");}
+                else if moved.as_ref().is_some_and(|new|protected_root_matches(&p,new)){
+                    restrict_row(row,"relocated_archive_only");
+                }
+            }
+        }
+    }
+    // Multiple registrations for the same moved tree do not make separate
+    // destinations. Leave one ambiguous entry without actionable controls.
+    let mut rolled:Vec<Value>=Vec::with_capacity(rows.len());
+    for r in rows.drain(..){
+        let collision=r.get("path").and_then(Value::as_str).and_then(|p|rolled.iter_mut().find(|old|
+            (r["reason"]=="relocated_archive_only"||old["reason"]=="relocated_archive_only"||
+             old["reason"]=="overlapping_registrations")&&old["path"].as_str().is_some_and(|q|
+             protected_root_matches(Path::new(p),Path::new(q)))));
+        if let Some(old)=collision {
+            restrict_row(old,"overlapping_registrations");old["ambiguous"]=json!(true);
+            old["archiveEligible"]=json!(false);old["readOnlyEligible"]=json!(false);
+        }else{rolled.push(r)}
+    }
+    *rows=rolled;
+}
+
 fn title_image(config: Option<&Value>) -> Option<PathBuf> {
     let path=PathBuf::from(config?.get("GameExe")?.as_str()?);
     if !path.file_name().and_then(|v|v.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("game_scarlett_master.exe")) ||
@@ -142,7 +216,7 @@ fn referenced(cfg:&Value,id:&str)->bool {
 }
 fn override_env(name:&str)->bool {
     let upper=name.to_ascii_uppercase();
-    ["LOCALAPPDATA","APPDATA","USERPROFILE","LARP_DATA_DIR","LARP_GAME_DIR","LARP_HOME",
+    ["LOCALAPPDATA","APPDATA","USERPROFILE","LARP_DATA_DIR","LARP_GAME_DIR","LARP_HOME","LARP_PROFILE",
       "VICTORY_HOME","VICTORY_DATA_DIR","VICTORY_GAME_DIR","VICTORY_CONFIG","DARNER_DATA_DIR"]
        .contains(&upper.as_str())||
        ["SAVE_DIR","SAVES_DIR","DATA_DIR","STORAGE_DIR","SAVE_ROOT","DATA_ROOT","XUID","USER_PROFILE","SAVE_PROFILE","GAME_EXE","GAME_PATH"]
@@ -257,18 +331,22 @@ pub(crate) fn continued_in_place_at(base:&Path,roaming:Option<&Path>,save:&Path)
         configured_roaming_host(&root,roaming).is_some())
 }
 fn standalone_config(host_root:&Path,data_root:&Path,roaming:Option<&Path>)->Option<Value>{
+    standalone_record(host_root,data_root,roaming).map(|(cfg,_)|cfg)
+}
+fn standalone_record(host_root:&Path,data_root:&Path,roaming:Option<&Path>)->Option<(Value,PathBuf)>{
     let exe=host_root.join(CONTINUED_EXE);
     if !exact_exe(&exe)||!exact_exe(&host_root.join(CONTINUED_LAUNCHER)){return None}
     let beside=host_root.join("launcher-config.json");
     let portable=host_root.join("vodka-portable.txt");
     // A readable config by the launcher or its portable marker takes
     // precedence. An unsafe existing local record never falls back to roaming.
-    let cfg=if !is_absent(&beside)||!is_absent(&portable){
+    let record=if !is_absent(&beside)||!is_absent(&portable){
         if !is_absent(&portable)&&!exact_exe(&portable){return None}
-        stats::json_file(&beside,256*1024)?
+        beside
     }else{
-        stats::json_file(&roaming?.join(VODKA_ROAMING_ROOT).join("launcher-config.json"),256*1024)?
+        roaming?.join(VODKA_ROAMING_ROOT).join("launcher-config.json")
     };
+    let cfg=stats::json_file(&record,256*1024)?;
     let paths=cfg.get("paths")?.as_object()?;
     // Only explicit exact paths; do not infer missing fields, expand variables,
     // or follow a configured custom save directory or arbitrary runner image.
@@ -276,7 +354,22 @@ fn standalone_config(host_root:&Path,data_root:&Path,roaming:Option<&Path>)->Opt
        !same_path(Path::new(paths.get("dataDir")?.as_str()?),&data_root.join("data")){
         return None
     }
-    Some(cfg)
+    Some((cfg,record))
+}
+// Source attribution, not elapsed story time. Only one already verified
+// host and data root; never merge different launchers' or players' clocks.
+pub(crate) fn launcher_counter(row:&Value,roaming:Option<&Path>)->Option<u64>{
+    if !matches!(row["runnerId"].as_str(),Some("vodka-continued"|"vodka-continued-in-place"|"vodka-continued-roaming"))
+        || !row["titleImage"].is_string() || row["readOnlyEligible"]!=true{return None}
+    let host=Path::new(row["executablePath"].as_str()?).parent()?;
+    let data_root=Path::new(row["runnerRoot"].as_str()?);
+    let (cfg,record)=standalone_record(host,data_root,roaming)?;
+    if cfg.get("launch").is_some_and(|l|!l.is_object()||
+       l.get("customEnv").is_some_and(|s|s.as_str().is_none_or(|v|!v.trim().is_empty()))){return None}
+    let time=stats::json_file(&record.parent()?.join("playtime.json"),16*1024)?;
+    let total=time.get("totalSeconds")?.as_u64()?;
+    let last=time.get("lastSessionSeconds")?.as_u64()?;
+    (time.get("version")?.as_u64()==Some(1)&&total<=((1u64<<53)-1)&&last<=total).then_some(total)
 }
 fn standalone_title(base:&Path,host_root:&Path,data_root:&Path,roaming:Option<&Path>)->Option<PathBuf>{
     if !no_ambient_overrides()||
@@ -339,10 +432,11 @@ fn catalog_present(base:&Path,relative:&str)->bool{
 }
 // Exact vendor defaults, not a drive scan. Other portable and configured
 // locations remain unverified; never infer identity from their names.
-fn tequila_fixed_roots()->Vec<(PathBuf,&'static str,&'static str)>{
+fn fixed_package_roots()->Vec<(PathBuf,&'static str,&'static str)>{
     #[cfg(windows)]
     {vec![(PathBuf::from(r"C:\Games\TEQUILA\runner"),"tequila-neon-default","TEQUILA · neon-agi (default installation)"),
-          (PathBuf::from(r"F:\UserData\tequila-launcher"),"tequila-userdata","Tequila · recompdev (UserData)")]}
+          (PathBuf::from(r"F:\UserData\tequila-launcher"),"tequila-userdata","Tequila · recompdev (UserData)"),
+          (PathBuf::from(r"C:\Games\MERLIN\runner"),"merlin-default","MERLIN · neon-agi")]}
     #[cfg(not(windows))]
     {Vec::new()}
 }
@@ -358,7 +452,7 @@ fn alternate_roots(bases:&[PathBuf],roaming:Option<&Path>)->Vec<PathBuf>{
             if catalog_present(r,n){roots.push(r.join(n))}
         }
     }
-    for (root,_,_) in tequila_fixed_roots(){if ordinary_here(&root,true){roots.push(root)}}
+    for (root,_,_) in fixed_package_roots(){if ordinary_here(&root,true){roots.push(root)}}
     roots
 }
 fn recognized_extended(base:&Path,roaming:Option<&Path>,save:&Path)->bool{
@@ -390,7 +484,8 @@ pub(crate) fn has_alternate_root(bases:&[PathBuf],roaming:Option<&Path>)->bool {
 pub(crate) fn can_keep_dedicated_watch(base:&Path,save:&Path,exe:&Path,cfg:Option<&Value>,
     bases:&[PathBuf],roaming:Option<&Path>)->bool {
     let current_root=base.join("vodka");
-    if continued_in_place_at(base,roaming,save)||!same_path(save,&save_root(&current_root))||
+    if MOVES.iter().any(|spec|stale_default(base,cfg,spec))||
+        continued_in_place_at(base,roaming,save)||!same_path(save,&save_root(&current_root))||
         ![current_root.join("vodka.exe"),base.join("AmericasLauncher/sources/vodka/target/release/vodka.exe")]
             .iter().any(|p|same_path(p,exe))||
         !exact_exe(exe)||!default_launch(base,&["vodka"],cfg){return false}
@@ -435,8 +530,15 @@ pub(crate) fn can_keep_dedicated_watch(base:&Path,save:&Path,exe:&Path,cfg:Optio
 }
 pub(crate) fn is_extended_path(save:&Path)->bool{
     let roaming=stats::roaming_data();
-    stats::local_bases().iter().any(|b|recognized_extended(b,roaming.as_deref(),save))||
-        tequila_fixed_roots().iter().any(|(r,_,_)|protected_root_matches(save,&save_root(r)))
+    // A formerly moved data tree must never fall back to generic import if
+    // the launcher later moves again or forgets its registration.
+    let title_tree=save.file_name().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("saves"))&&
+        save.parent().and_then(Path::file_name).and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case(TITLE_ID))&&
+        save.parent().and_then(Path::parent).and_then(Path::file_name).and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("data"));
+    stats::local_bases().iter().any(|b|recognized_extended(b,roaming.as_deref(),save)||{
+        let cfg=config_at(b);MOVES.iter().any(|spec|moved_path(b,cfg.as_ref(),spec).is_some_and(|p|protected_root_matches(save,&save_root(&p))))
+    })||(title_tree&&!is_documented_vodka_alias(save))||tequila_player_tree(save)||
+        fixed_package_roots().iter().any(|(r,_,_)|protected_root_matches(save,&save_root(r)))
 }
 fn enrich_row(row:&mut Value,id:&str,name:&str,family:&str,root:&Path,exe:Option<&Path>,
     physical:&Value,read_only:bool,migration:bool,img:Option<&Path>,reason:&str){
@@ -494,7 +596,10 @@ pub(crate) fn enrich_vodka(row:&mut Value,base:&Path,path:&Path,exe:Option<&Path
 
 fn candidate(root:&Path,id:&str,name:&str,family:&str,exe:Option<PathBuf>,
     image:Option<PathBuf>,exact:bool)->Option<Value>{
-    let save=save_root(root);
+    candidate_at(root,save_root(root),id,name,family,exe,image,exact)
+}
+fn candidate_at(root:&Path,save:PathBuf,id:&str,name:&str,family:&str,exe:Option<PathBuf>,
+    image:Option<PathBuf>,exact:bool)->Option<Value>{
     let title=title_root(root);
     // Probe each ancestor separately before descending. A junction or
     // inaccessible runner/data/title folder is reported, not followed.
@@ -548,6 +653,48 @@ fn candidate(root:&Path,id:&str,name:&str,family:&str,exe:Option<PathBuf>,
     Some(row)
 }
 
+// Tequila 0.8.2 (recompdev): main is the same saves tree for both renderers.
+// Only IDs explicitly registered in the bounded, ordinary profiles.txt are
+// considered. Display the ID, never treat a display name as a filesystem path.
+fn extra_tequila_players(root:&Path)->Vec<String>{
+    let list=title_root(root).join("profiles.txt");
+    if !ordinary_here(&list,false){return Vec::new()}
+    let Ok(bytes)=stats::checked_read(&list,16*1024) else {return Vec::new()};
+    let Ok(text)=std::str::from_utf8(&bytes) else {return Vec::new()};
+    let mut ids=Vec::new();
+    for line in text.lines(){
+        let mut parts=line.splitn(3,'\t');
+        let (Some(key),Some(_colour),Some(label))=(parts.next(),parts.next(),parts.next()) else {continue};
+        let key=key.trim();
+        let valid=key=="main"||key.strip_prefix('p').is_some_and(|s|(1..=3).contains(&s.len())&&s.bytes().all(|b|b.is_ascii_digit()));
+        if !valid||!label.chars().any(|c|!c.is_control()&&!c.is_whitespace())||ids.iter().any(|k|k==key){continue}
+        ids.push(key.to_owned());if ids.len()>=8{break}
+    }
+    ids.retain(|p|p!="main");ids
+}
+fn add_tequila_players(rows:&mut Vec<Value>,root:&Path,id:&str){
+    for player in extra_tequila_players(root){
+        let save=title_root(root).join("profiles").join(&player).join("saves");
+        // ordinary() checks each ancestor, including the registry and player folder.
+        if !ordinary_here(&save,true){continue}
+        let label=format!("Tequila · {player}");
+        if let Some(mut row)=candidate_at(root,save,id,&label,"larp",None,None,false){
+            row["runnerPlayerId"]=json!(player);row["rootEvidence"]=json!("tequila_registered_player");
+            if row["archiveEligible"]!=true{row["readOnlyEligible"]=json!(false);}
+            if !rows.iter().any(|r|r["path"]==row["path"]){rows.push(row)}
+        }
+    }
+}
+fn tequila_player_tree(save:&Path)->bool{
+    // Match the protected subtree even after a profile is removed/renamed;
+    // an unlisted or benchmark folder is never offered or imported manually.
+    let mut parts=save.ancestors().filter_map(Path::file_name);
+    let list:Vec<_>=parts.by_ref().take(5).collect();
+    list.len()==5&&list[0].eq_ignore_ascii_case("saves")&&
+        list[2].eq_ignore_ascii_case("profiles")&&list[3].eq_ignore_ascii_case(TITLE_ID)&&
+        list[4].eq_ignore_ascii_case("data")
+}
+
 fn catalog_row(base:&Path,spec:&CatalogRoot,cfg:Option<&Value>)->Option<Value>{
     if !catalog_present(base,spec.path){return None}
     let root=base.join(spec.path);
@@ -574,6 +721,17 @@ fn catalog_row(base:&Path,spec:&CatalogRoot,cfg:Option<&Value>)->Option<Value>{
 }
 /// Bounded enumeration of the new fixed roots. No launch, config changes,
 /// writing, or recursive search. Unknown family roots remain read-only.
+fn fixed_package_row(root:&Path,id:&str,name:&str)->Option<Value>{
+    // Package identity is only an installation marker, never title proof.
+    // Merlin's runner/bench/golden/... is shipped sample data, never saves.
+    let marker=match id {"tequila-neon-default"=>Some("bin/tequila.exe"),
+        "merlin-default"=>Some("bin/merlin.exe"),"tequila-userdata"=>None,_=>return None};
+    if !ordinary_here(root,true)||marker.is_some_and(|p|!exact_exe(&root.join(p))){return None}
+    let mut row=candidate(root,id,name,"larp",None,None,false)?;
+    row["rootEvidence"]=json!("launcher_default");
+    if row["archiveEligible"]!=true{row["readOnlyEligible"]=json!(false);}
+    Some(row)
+}
 pub(crate) fn extended_at(bases:&[PathBuf],roaming:Option<&Path>)->Vec<Value>{
     let mut out=Vec::new();
     for base in bases.iter().take(2){
@@ -581,6 +739,15 @@ pub(crate) fn extended_at(bases:&[PathBuf],roaming:Option<&Path>)->Vec<Value>{
         let cfg=config_at(base);
         let doc=cfg.as_ref();
         for spec in LOCAL_CATALOG{if let Some(row)=catalog_row(base,spec,doc){out.push(row)}}
+        for spec in &MOVES {
+            let Some(root)=moved_path(base,doc,spec) else {continue};
+            if !ordinary_here(&root,true)||!spec.binaries.iter().any(|n|exact_exe(&root.join(n))){continue}
+            if let Some(mut row)=candidate(&root,spec.id,spec.label,spec.family,None,None,false){
+                row["rootEvidence"]=json!("launcher_relocated");
+                if row["archiveEligible"]!=true{row["readOnlyEligible"]=json!(false);}
+                restrict_row(&mut row,"relocated_archive_only");out.push(row);
+            }
+        }
         let launch=default_launch(base,&["cnf-community"],doc);
         let larp=base.join(LARP_ROOT);
         let larp_exe=larp.join("bin/larp.exe");
@@ -631,6 +798,8 @@ pub(crate) fn extended_at(bases:&[PathBuf],roaming:Option<&Path>)->Vec<Value>{
             None,None,false){out.push(row)}
         // RDNA data root is Roaming AppData, not a legacy Vodka LARP folder.
         if let Some(roaming)=roaming.filter(|r|ordinary_here(r,true)){
+            // Secondary players can exist without a populated main save folder.
+            add_tequila_players(&mut out,&roaming.join("app.tequila.launcher"),"tequila-recompdev");
             for spec in ROAMING_CATALOG{if let Some(row)=catalog_row(roaming,spec,None){
                 // Roaming catalog roots do not depend on the presence of a
                 // particular Americas launcher base; dedupe without promotion.
@@ -668,13 +837,11 @@ pub(crate) fn extended_at(bases:&[PathBuf],roaming:Option<&Path>)->Vec<Value>{
             }
         }
     }
-    for (root,id,name) in tequila_fixed_roots(){
+    for (root,id,name) in fixed_package_roots(){
         // Do not probe a missing drive or descend a linked installation.
         if !ordinary_here(&root,true){continue}
-        if id=="tequila-neon-default"&&!ordinary_here(&root.join("bin/tequila.exe"),false){continue}
-        if let Some(mut row)=candidate(&root,id,name,"larp",None,None,false){
-            row["rootEvidence"]=json!("launcher_default");
-            if row["archiveEligible"]!=true{row["readOnlyEligible"]=json!(false);}
+        if id=="tequila-userdata"{add_tequila_players(&mut out,&root,id)}
+        if let Some(row)=fixed_package_row(&root,id,name){
             if !out.iter().any(|r|r["path"]==row["path"]){out.push(row)}
         }
     }
@@ -703,4 +870,22 @@ pub fn candidate_for_path(save:&Path)->Option<Value>{
     // a UI-supplied candidate object. IDs are display, not authorization.
     if !stats::local_volume(save){return None}
     candidates().into_iter().find(|r|r["path"].as_str().is_some_and(|p|same_path(Path::new(p),save)))
+}
+
+#[cfg(test)]
+mod package_catalog_tests {
+    use super::*;
+    #[test]fn merlin_requires_marker_and_actual_player_data_not_bench(){
+        let t=tempfile::tempdir().unwrap();
+        let root=t.path().join("MERLIN/runner");
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::create_dir_all(root.join("bench/golden/default/7952987A/saves")).unwrap();
+        fs::write(root.join("bin/merlin.exe"),b"synthetic").unwrap();
+        assert!(fixed_package_row(&root,"merlin-default","MERLIN").is_none());
+        let save=save_root(&root);fs::create_dir_all(&save).unwrap();
+        let r=fixed_package_row(&root,"merlin-default","MERLIN").unwrap();
+        assert_eq!(r["path"],json!(save));assert_eq!(r["migrationEligible"],false);
+        fs::remove_file(root.join("bin/merlin.exe")).unwrap();
+        assert!(fixed_package_row(&root,"merlin-default","MERLIN").is_none());
+    }
 }
