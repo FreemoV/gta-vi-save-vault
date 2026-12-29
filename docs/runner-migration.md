@@ -1,6 +1,10 @@
 # Runner migration
 
-> 0.9.0 Preview compatibility guide. Conditional structural support is not a real in-game load/resave guarantee. The previous 0.8.9 Preview remains available.
+> 0.9.1 Preview compatibility guide. Conditional structural support is not a real in-game load/resave guarantee. The previous 0.9.0 Preview remains available.
+
+## 0.9.1 local verification hotfix
+
+A manually selected standalone VODKA Continued data folder outside the default catalog is accepted only when its exact ordinary launcher/core pair, declared data folder and title image independently match, with a complete verified native profile or initialized empty matching profile. A configured relocation can qualify only with a single matching VODKA registration and no conflicting or shared routing. Arbitrary similarly named folders, stale installs, conflicting registrations, alternate unverified formats, aliases and uninitialized profiles remain blocked. A blocked runner verification now provides a reason and a retry button that reads current state without uploading or restoring. Close the game before retrying. Do not reconnect the provider merely because a local profile was rejected. Existing fixed-root adapters retain their prior rules. The explicit standalone adapter does not extend the detailed game-statistics build/decoder allowlist; basic local and launcher metadata remain available when independently attributed.
 
 ## December runner update (0.9.0)
 

@@ -18,6 +18,9 @@ await cmd('Page.enable');await cmd('Runtime.enable');await cmd('Network.enable')
 await cmd('Emulation.setDeviceMetricsOverride',{width:1280,height:850,deviceScaleFactor:1,mobile:false});
 await cmd('Page.navigate',{url:x.origin+'/#token='+('a'.repeat(43))});
 await wait("document.getElementById('main')?.getAttribute('aria-busy')==='false'&&!document.getElementById('open-migration')?.disabled",'migration action available');
+await wait("!document.getElementById('sync-check').hidden&&!document.getElementById('sync-check').disabled&&document.getElementById('sync-push').hidden&&document.getElementById('sync-pull').hidden&&/закрой игру|close the game/i.test(document.querySelector('.sync-reason')?.textContent)",'blocked verified-layout status gives safe retry without transfer');
+await click('sync-check');
+await wait("!document.getElementById('sync-check').hidden&&!document.querySelector('.sync-reason')",'retry rechecks current data without transfer');
 await wait("!document.getElementById('recovery-panel').hidden&&document.getElementById('recovery-versions').textContent.includes('336')&&!document.querySelector('.recovery-restore').disabled",'automatic recovery search sorts verified candidates');
 await ev("document.querySelector('.recovery-restore').click()");
 await wait("document.getElementById('confirm').open&&document.getElementById('dlg-body').textContent.includes('336')",'recovery requires explicit confirmation');

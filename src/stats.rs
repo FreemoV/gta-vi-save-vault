@@ -2224,6 +2224,81 @@ mod tests{
             assert!([title.join("saves"),title.join("profiles/p2/saves"),title.join("profiles/p10/saves")].iter().any(|p|same_path(p,Path::new(r["path"].as_str().unwrap()))));}
         assert!(d["paths"].as_array().unwrap().is_empty());
     }
+    #[test]fn vodka091_explicit_standalone_portable_and_moved(){
+        let (_t,b,_)=default_fixture("vodka");
+        let install=b.join("Games/Vodka");let p=documented_root(&b,"Games/Vodka");
+        let host=install.join("vodka-continued.exe");
+        put(&host,b"fixture");put(&install.join("vodka-continued-launcher.exe"),b"fixture");
+        let game=b.join("game");put(&game.join("game_scarlett_master.exe"),b"fixture");
+        let group=slot(&p,1,1,&header_bytes(day(4),0.25,"Portable"),PROFILE_FIXTURE);
+        let before=fs::read(group.join("0")).unwrap();
+        let roaming=b.join("roaming");
+        let conf=install.join("launcher-config.json");
+        let good=json!({"paths":{"larpExe":host,"dataDir":install.join("data"),"gameDir":game},"launch":{"customEnv":""}});
+        let get=||{
+            let d=discovery_at_with_roaming(std::slice::from_ref(&b),Some(&roaming));
+            crate::runner_discovery::selected_candidate_at(&p,d["candidates"].as_array().unwrap(),std::slice::from_ref(&b),Some(&roaming))
+        };
+        // Merely using the native-looking folder structure or matching file
+        // names must not override the 0.9.0 stale-source guard.
+        assert!(get().is_none());
+        put_json(&conf,&good);let row=get().expect("explicit configured portable");
+        assert_eq!(row["autoEligible"],true);assert_eq!(row["migrationEligible"],true);
+        assert!(same_path(Path::new(row["path"].as_str().unwrap()),&p));
+        assert_eq!(row["archiveLayout"],"native_four");
+        assert_eq!(row["processVerified"],false);
+        // Roaming config may explicitly bind an external host to this exact
+        // data dir. An existing malformed portable config still wins/refuses.
+        put_json(&roaming.join("app.skuza.vodka/launcher-config.json"),&good);
+        put(&conf,b"{");assert!(get().is_none());
+        fs::remove_file(&conf).unwrap();assert_eq!(get().unwrap()["autoEligible"],true);
+        let mut bad=good.clone();bad["paths"]["dataDir"]=json!(b.join("other"));
+        put_json(&conf,&bad);assert!(get().is_none());
+        put_json(&conf,&good);
+        // One explicit move to this same standalone registration is safe;
+        // the moved catalogue entry alone may not supply proof.
+        discovery_config(&b,&json!({"VodkaContinuedDir":install}));
+        assert_eq!(get().unwrap()["autoEligible"],true);
+        discovery_config(&b,&json!({"VodkaContinuedDir":install,"LmbDir":install}));
+        assert_eq!(get().unwrap()["autoEligible"],false);
+        discovery_config(&b,&json!({"VodkaContinuedDir":b.join("new"),"LmbDir":install}));
+        assert!(get().is_none_or(|r|r["autoEligible"]!=true));
+        assert_eq!(before,fs::read(group.join("0")).unwrap());
+    }
+    #[cfg(windows)]
+    #[test]fn vodka091_explicit_standalone_state_api_and_retry(){
+        use crate::server::Backend;
+        // Exact production state/runner-list entry point, but an isolated
+        // app config, ordinary fixture files, and a private empty local vault.
+        // No real provider and no real game inputs are used by this test.
+        let t=tempfile::tempdir().unwrap();
+        let b=t.path();let install=b.join("PortableVodka");
+        let p=documented_root(b,"PortableVodka");
+        let host=install.join("vodka-continued.exe");
+        put(&host,b"fixture");put(&install.join("vodka-continued-launcher.exe"),b"fixture");
+        let game=b.join("title");put(&game.join("game_scarlett_master.exe"),b"fixture");
+        let group=slot(&p,1,1,&header_bytes(day(4),0.2,"Explicit"),PROFILE_FIXTURE);
+        let before=fs::read(group.join("0")).unwrap();
+        let cloud=b.join("isolated-vault");fs::create_dir(&cloud).unwrap();
+        let path=b.join("config.json");
+        put_json(&path,&json!({"saveDir":p,"vaultDir":cloud,"provider":"local","setupComplete":true}));
+        let app=crate::app::App::new(path,std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),false).unwrap();
+        let get=||app.get("state").unwrap()["sync"].clone();
+        let unknown=get();assert_eq!(unknown["state"],"blocked");assert_eq!(unknown["runnerVerification"],"runner_not_detected");
+        assert_eq!(unknown["canPush"],false);assert_eq!(unknown["canPull"],false);
+        let cfg=install.join("launcher-config.json");
+        let good=json!({"paths":{"larpExe":host,"dataDir":install.join("data"),"gameDir":game}});
+        put_json(&cfg,&good);
+        let ready=get();assert_eq!(ready["state"],"local_only");assert_eq!(ready["canPush"],true);
+        assert_eq!(ready["runnerImportPreflight"],true);
+        let r=app.get("runner-list").unwrap();
+        assert!(r["candidates"].as_array().unwrap().iter().any(|r|r["runnerId"]=="vodka-continued-explicit"&&
+            r["autoEligible"]==true&&same_path(Path::new(r["path"].as_str().unwrap()),&p)));
+        put_json(&cfg,&json!({"paths":{"larpExe":host,"dataDir":b.join("other"),"gameDir":game}}));
+        let blocked=get();assert_eq!(blocked["canPush"],false);assert_eq!(blocked["state"],"blocked");
+        assert!(fs::read_dir(&cloud).unwrap().next().is_none());
+        assert_eq!(before,fs::read(group.join("0")).unwrap());
+    }
     #[test]fn vodka114_launcher_counter_uses_only_bound_config_no_sum_and_no_writes(){
         let (_t,b,p)=default_fixture("vodka");let host=b.join("vodka/vodka-continued.exe");
         put(&host,b"fixture");put(&b.join("vodka/vodka-continued-launcher.exe"),b"fixture");

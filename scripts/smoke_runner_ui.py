@@ -15,7 +15,7 @@ rows.extend([dict(path=D,runnerId="lmb-moved",runnerName="LMB",reason="relocated
              dict(path=E,runnerId="tequila-recompdev",runnerName="Tequila (p2)",runnerPlayerId="p2",readOnlyEligible=True,migrationEligible=False),
              dict(path=F,runnerId="vodka-continued",runnerName="Vodka Continued",reason="previous_install_location",readOnlyEligible=True,migrationEligible=False)])
 summary=dict(hash="a"*64,files=12,bytes=351412,createdAt="2026-12-24T11:00:00Z",latestSaveAt="2026-12-24T11:00:00Z")
-state=dict(appVersion="0.9.0",recoveryAvailable=True,config=dict(saveDir=A,vaultDir=r"C:\Demo\Vault",provider="local",watchEnabled=False,historyEnabled=False,processName="",setupComplete=True),onboarding=dict(required=False,canCancel=True,paths=[A],candidates=[],status="unique",defaultVaultDir=r"C:\Demo\Vault"),files=[],snapshots=[],warnings=[],watchSupported=False,watcher=dict(status="off"),sync=dict(state="same",local=summary,cloud=summary,canPull=True,canPush=True,candidates=[],canResolve=False,restorePending=False),auth=dict(provider="local",connected=False,configured=False))
+state=dict(appVersion="0.9.1",recoveryAvailable=True,config=dict(saveDir=A,vaultDir=r"C:\Demo\Vault",provider="local",watchEnabled=False,historyEnabled=False,processName="",setupComplete=True),onboarding=dict(required=False,canCancel=True,paths=[A],candidates=[],status="unique",defaultVaultDir=r"C:\Demo\Vault"),files=[],snapshots=[],warnings=[],watchSupported=False,watcher=dict(status="off"),sync=dict(state="same",local=summary,cloud=summary,canPull=True,canPush=True,candidates=[],canResolve=False,restorePending=False),auth=dict(provider="local",connected=False,configured=False))
 recovery_path=r"C:\Demo\AmericasLauncher\save-backups\backup-20261226-140438.zip"
 recovery=dict(path=recovery_path,sourceLayout="launcher-three",converted=True,latestSaveAt="2026-12-26T13:58:26Z",revision=336,files=12,bytes=367124)
 requests=[]
@@ -27,7 +27,12 @@ class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith('/api/'):
             requests.append(("GET",self.path))
-            if self.path in ('/api/state-lite','/api/state'):self.answer(state)
+            if self.path=='/api/state-lite':
+                self.answer(dict(state,partial=True,sync=dict(state="checking",canPush=False,canPull=False,canResolve=False,candidates=[])))
+            elif self.path=='/api/state':
+                if sum(p==('GET','/api/state') for p in requests)==1:
+                    self.answer(dict(state,sync=dict(state="blocked",canPush=False,canPull=False,canResolve=False,candidates=[],reason="Runner profile unverified",runnerVerification="save_structure_unverified")))
+                else:self.answer(state)
             elif self.path=='/api/runner-list':self.answer(dict(candidates=rows,selectedSource=A))
             elif self.path=='/api/recovery-list':self.answer(dict(backups=[recovery],unavailable=0))
             else:self.answer({},400)
@@ -82,7 +87,7 @@ def main():
             args=dict(port=int(f.read_text().splitlines()[0]),origin=f"http://127.0.0.1:{s.server_port}",a=A,b=B,c=C,d=D,e=E,f=F,screenshot=os.environ.get("VAULT_MIGRATION_SCREENSHOT",str(t/"migration-demo.png")))
             result=subprocess.run(["node",str(Path(__file__).with_suffix('.mjs'))],input=json.dumps(args),encoding="utf-8",capture_output=True,timeout=80)
             print(result.stdout.strip());print(result.stderr.strip())
-            if result.returncode:raise AssertionError("wizard UI test failed")
+            if result.returncode:raise AssertionError("wizard UI test failed; mock requests "+str(requests))
             posts=[v[1] for v in requests if v[0]=="POST"]
             assert posts==['/api/recovery-preflight','/api/recovery-preflight','/api/recovery-restore','/api/pick-archive','/api/runner-convert','/api/pick-archive','/api/runner-convert','/api/runner-publish','/api/runner-preflight','/api/runner-backup','/api/runner-preflight','/api/runner-backup','/api/runner-preflight','/api/runner-transfer'],posts
             assert not any(v[1] in ("/api/stats","/api/push","/api/pull","/api/config") for v in requests)

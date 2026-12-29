@@ -87,7 +87,7 @@ pub(crate) fn preservation_family(id:&str)->Option<&'static str>{
         "victory-family"=>Some("victory"),
         "vodka"|"vodka-legacy"|"vodka-rdna"|"vodka-continued"|"vodka-continued-in-place"|"vodka-continued-roaming"=>Some("vodka"),
         "larpcity-community"|"larpcity-community-moved"|"lmb-moved"=>Some("larp"),
-        "vodka-continued-moved"=>Some("vodka"),
+        "vodka-continued-moved"|"vodka-continued-explicit"=>Some("vodka"),
         "kovak-family"=>Some("kovak"),
         "tequila-neon-default"|"tequila-userdata"|"merlin-default"=>Some("larp"),
         _=>LOCAL_CATALOG.iter().chain(ROAMING_CATALOG).find(|r|r.id==id).map(|r|r.family)
@@ -359,7 +359,7 @@ fn standalone_record(host_root:&Path,data_root:&Path,roaming:Option<&Path>)->Opt
 // Source attribution, not elapsed story time. Only one already verified
 // host and data root; never merge different launchers' or players' clocks.
 pub(crate) fn launcher_counter(row:&Value,roaming:Option<&Path>)->Option<u64>{
-    if !matches!(row["runnerId"].as_str(),Some("vodka-continued"|"vodka-continued-in-place"|"vodka-continued-roaming"))
+    if !matches!(row["runnerId"].as_str(),Some("vodka-continued"|"vodka-continued-in-place"|"vodka-continued-roaming"|"vodka-continued-explicit"))
         || !row["titleImage"].is_string() || row["readOnlyEligible"]!=true{return None}
     let host=Path::new(row["executablePath"].as_str()?).parent()?;
     let data_root=Path::new(row["runnerRoot"].as_str()?);
@@ -865,11 +865,78 @@ fn push_roaming(rows:&mut Vec<Value>,row:Value){
 pub fn candidates()->Vec<Value> {
     stats::discovery()["candidates"].as_array().cloned().unwrap_or_default()
 }
-pub fn candidate_for_path(save:&Path)->Option<Value>{
-    // Exact local paths only; all data is rebuilt, never deserialized from
-    // a UI-supplied candidate object. IDs are display, not authorization.
+// A manually selected data root can be outside the default catalog. Do not
+// search disks or trust the names alone; only the declared standalone config
+// and exact ordinary core/launcher pair can independently identify this root.
+pub(crate) fn selected_candidate_at(save:&Path,rows:&[Value],bases:&[PathBuf],roaming:Option<&Path>)->Option<Value>{
     if !stats::local_volume(save){return None}
-    candidates().into_iter().find(|r|r["path"].as_str().is_some_and(|p|same_path(Path::new(p),save)))
+    let path_of=|row:&Value|row["path"].as_str().map(PathBuf::from);
+    let known=rows.iter().find(|r|path_of(r).is_some_and(|p|same_path(&p,save)));
+    if let Some(row)=known{
+        if row["runnerId"]!="vodka-continued-moved"||row["reason"]!="relocated_archive_only"{
+            return Some(row.clone())
+        }
+    }
+    let previous=known.cloned();
+    // Only the exact title tree; a textual alias of an already-discovered
+    // different folder must not acquire independent write permissions.
+    if rows.iter().any(|r|path_of(r).is_some_and(|p|!same_path(&p,save)&&protected_root_matches(&p,save))){
+        return previous
+    }
+    if bases.is_empty(){return previous}
+    let Some(root)=save.parent().and_then(Path::parent).and_then(Path::parent)else{return previous};
+    if !same_path(save,&save_root(root))||!ordinary_here(save,true){return previous}
+    if known.is_none()&&(bases.iter().any(|b|recognized_extended(b,roaming,save)||
+       ["vodka","larp"].iter().any(|id|protected_root_matches(save,&save_root(&b.join(id)))))||
+       fixed_package_roots().iter().any(|(r,_,_)|protected_root_matches(save,&save_root(r)))){
+        return previous
+    }
+    // A competing registration, a shared/linked tree or an ambiguous launch
+    // configuration is not resolved solely by the standalone executable.
+    let mut moved=0usize;
+    for base in bases.iter().take(2){
+        if !is_absent(&base.join("AmericasLauncher"))&&!shared_saves_clear(base){return previous}
+        let doc=config_at(base);
+        for spec in &MOVES{
+            if moved_path(base,doc.as_ref(),spec).is_some_and(|p|protected_root_matches(save,&save_root(&p))){
+                moved+=1;
+                if spec.id!="vodka-continued-moved"||moved>1||
+                   !default_launch_with_data(base,&[CONTINUED_ROOT],doc.as_ref(),Some(&root.join("data"))){
+                    return previous
+                }
+            }
+        }
+    }
+    if known.is_some()!=(moved==1){return previous}
+    // Probe at most the selected installation and one exact explicit roaming
+    // binding. Existing malformed/portable config takes priority and refuses.
+    let mut hosts=vec![root.to_path_buf()];
+    if let Some(h)=configured_roaming_host(root,roaming){
+        if !hosts.iter().any(|p|same_path(p,&h)){hosts.push(h)}
+    }
+    let mut proofs:Vec<_>=hosts.iter().filter_map(|h|standalone_title(&bases[0],h,root,roaming)
+        .map(|image|(h.join(CONTINUED_EXE),image))).collect();
+    if proofs.len()!=1{return previous}
+    let (host,image)=proofs.pop().unwrap();
+    let mut candidate=candidate(root,"vodka-continued-explicit","Vodka Continued (explicit standalone data)","vodka",
+        Some(host),Some(image),true)?;
+    candidate["rootEvidence"]=json!("standalone_explicit");
+    // All existing profile, ordinary-file and native-layout checks come from
+    // candidate(). No setup directory is created, no implicit auto-watcher.
+    Some(candidate)
+}
+pub fn candidates_for_selection(save:&Path)->Vec<Value>{
+    let mut rows=candidates();
+    if let Some(row)=selected_candidate_at(save,&rows,&stats::local_bases(),stats::roaming_data().as_deref()){
+        if let Some(index)=rows.iter().position(|v|v["path"].as_str().is_some_and(|p|same_path(Path::new(p),save))){
+            rows[index]=row
+        }else{rows.push(row)}
+    }
+    rows
+}
+pub fn candidate_for_path(save:&Path)->Option<Value>{
+    if !stats::local_volume(save){return None}
+    selected_candidate_at(save,&candidates(),&stats::local_bases(),stats::roaming_data().as_deref())
 }
 
 #[cfg(test)]

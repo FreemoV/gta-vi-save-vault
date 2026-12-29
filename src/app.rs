@@ -401,8 +401,14 @@ impl App {
         }
         let local = Path::new(&cfg.save_dir);
         let extended = self.native_windows && !self.synthetic && crate::runner_discovery::is_extended_path(local);
-        if extended && !crate::runner_discovery::candidate_for_path(local).is_some_and(|row|row["autoEligible"]==true) {
-            return self.flags(cfg,blocked("This runner profile is not independently verified for normal synchronization. Use the runner migration wizard to inspect and preserve the original."));
+        if extended {
+            let candidate=crate::runner_discovery::candidate_for_path(local);
+            if candidate.as_ref().is_none_or(|row|row["autoEligible"]!=true||row["migrationEligible"]!=true){
+                let reason=candidate.as_ref().and_then(|row|row["reason"].as_str()).unwrap_or("runner_not_detected");
+                let mut status=blocked("The selected local runner profile is not independently verified. Close the game and check again, or inspect the runner in the migration wizard.");
+                status["runnerVerification"]=json!(reason);
+                return self.flags(cfg,status)
+            }
         }
         let mut value = if cfg.save_dir.is_empty()
             || cfg.provider == "local" && cfg.vault_dir.is_empty()
@@ -1436,7 +1442,7 @@ impl Backend for App {
             },
             "runner-list" => {
                 self.migration_allowed(&s,false)?;
-                let rows=crate::runner_discovery::candidates();
+                let rows=crate::runner_discovery::candidates_for_selection(save);
                 Ok(json!({"candidates":rows,"selectedSource":s.cfg.save_dir}))
             },
 
