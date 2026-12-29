@@ -1,11 +1,17 @@
 name: Package 0.9.1 unconfigured preview
 on:
   push:
-    tags: ["0.9.1-preview"]
+    branches: [main]
+    paths: ["docs/release-notes-v0.9.1-preview.md"]
+concurrency:
+  group: release-0.9.1-preview
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
   package:
+    # This one-time release is permitted only from the reviewed 0.9.0 main.
+    if: github.repository == 'FreemoV/gta-vi-save-vault' && github.ref == 'refs/heads/main' && github.event.before == '730204645de664445a295de6afa04835157d0e12' && !github.event.deleted
     runs-on: windows-latest
     timeout-minutes: 45
     outputs:
@@ -18,6 +24,8 @@ jobs:
       - name: Pinned Rust and source manifest
         shell: pwsh
         run: |
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'Unexpected checkout' }
+          if (-not (Select-String -Quiet -LiteralPath Cargo.toml -Pattern '^version = "0\.9\.1"$')) { throw 'Unexpected package version' }
           rustup toolchain install 1.100.1 --profile minimal --target x86_64-pc-windows-msvc
           rustup override set 1.100.1
           $bad = @(Get-Content SOURCE-MANIFEST.sha256 | ForEach-Object {
@@ -64,12 +72,13 @@ jobs:
           path: dist/Vice-City-Save-Vault.exe
           archive: false
           if-no-files-found: error
-  draft-release:
+  reviewed-release:
     needs: package
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -78,17 +87,45 @@ jobs:
         with:
           name: Vice-City-Save-Vault.exe
           path: dist
-      - name: Create reviewed draft prerelease
+      - name: Publish reviewed one-time prerelease after matching CI
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+          TAG: 0.9.1-preview
           EXPECTED_SHA256: ${{ needs.package.outputs.sha256 }}
           EXPECTED_SIZE: ${{ needs.package.outputs.size }}
         run: |
-          [[ "$TAG" == "0.9.1-preview" && "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ && "$EXPECTED_SIZE" =~ ^[0-9]+$ ]]
+          set -euo pipefail
+          [[ "$GH_REPO" == 'FreemoV/gta-vi-save-vault' && "$GITHUB_REF" == 'refs/heads/main' && "$TAG" == '0.9.1-preview' ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ && "$EXPECTED_SIZE" =~ ^[0-9]+$ ]]
+          grep -x 'version = "0.9.1"' Cargo.toml >/dev/null
           printf '%s  %s\n' "$EXPECTED_SHA256" "dist/Vice-City-Save-Vault.exe" | sha256sum --check
           [[ "$(stat -c '%s' dist/Vice-City-Save-Vault.exe)" == "$EXPECTED_SIZE" ]]
+          # The separate CI run must pass on exactly this pushed main commit.
+          passed=false
+          for i in {1..30}; do
+            ci=$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?event=push&head_sha=$GITHUB_SHA&branch=main&per_page=10" | jq -r --arg sha "$GITHUB_SHA" '[.workflow_runs[] | select(.head_sha==$sha and .event=="push" and .head_branch=="main")] | first | if .status=="completed" then .conclusion else "waiting" end')
+            if [[ "$ci" == success ]]; then passed=true; break; fi
+            [[ "$ci" == waiting ]] || { echo "CI did not pass: $ci"; exit 1; }
+            sleep 10
+          done
+          [[ "$passed" == true ]]
+          # Never overwrite existing assets, tags or releases. Fail closed if
+          # the remote query has an error other than a missing exact ref.
+          code=0
+          git ls-remote --exit-code --tags "https://github.com/$GH_REPO.git" "refs/tags/$TAG" || code=$?
+          [[ "$code" == 2 ]] || { echo 'Tag exists or could not be checked'; exit 1; }
+          tags=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq "$TAG" <<<"$tags"; then echo 'Release already exists'; exit 1; fi
           cp docs/release-notes-v0.9.1-preview.md /tmp/notes.md
           printf '\nSHA-256: `%s` · Size: %s bytes\n' "$EXPECTED_SHA256" "$EXPECTED_SIZE" >> /tmp/notes.md
-          gh release create --verify-tag --draft --prerelease --title "Vice City Save Vault 0.9.1 Preview" --notes-file /tmp/notes.md "$TAG" dist/Vice-City-Save-Vault.exe
+          gh release create --draft --prerelease --target "$GITHUB_SHA" --title 'Vice City Save Vault 0.9.1 Preview' --notes-file /tmp/notes.md "$TAG" dist/Vice-City-Save-Vault.exe
+          # Verify the uploaded draft asset before making it public.
+          mkdir checked-upload
+          gh release download "$TAG" --pattern 'Vice-City-Save-Vault.exe' --dir checked-upload
+          printf '%s  %s\n' "$EXPECTED_SHA256" 'checked-upload/Vice-City-Save-Vault.exe' | sha256sum --check
+          gh release edit "$TAG" --draft=false --prerelease --latest=false
+          gh release view "$TAG" --json isDraft,isPrerelease,tagName | jq -e --arg tag "$TAG" '.isDraft==false and .isPrerelease==true and .tagName==$tag'
+          ref=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG")
+          [[ "$(jq -r '.object.type' <<<"$ref")" == commit && "$(jq -r '.object.sha' <<<"$ref")" == "$GITHUB_SHA" ]]
