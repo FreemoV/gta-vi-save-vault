@@ -19,9 +19,41 @@ await cmd('Emulation.setDeviceMetricsOverride',{width:1280,height:850,deviceScal
 await cmd('Page.navigate',{url:x.origin+'/#token='+('a'.repeat(43))});
 await wait("document.getElementById('main')?.getAttribute('aria-busy')==='false'&&!document.getElementById('open-migration')?.disabled",'migration action available');
 await wait("!document.getElementById('sync-check').hidden&&!document.getElementById('sync-check').disabled&&document.getElementById('sync-push').hidden&&document.getElementById('sync-pull').hidden&&/закрой игру|close the game/i.test(document.querySelector('.sync-reason')?.textContent)",'blocked verified-layout status gives safe retry without transfer');
+if(await ev("document.documentElement.lang!=='ru'"))await click('lang-btn');
+for(const [id,ru,en] of [
+ ['standalone_config','launcher-config.json','launcher-config.json'],
+ ['standalone_core_path','путь к ядру VODKA Continued (larpExe)','core path (larpExe)'],
+ ['standalone_data_path','Папка данных раннера (dataDir)','runner data directory (dataDir)'],
+ ['standalone_game_path','путь к игре (gameDir)','game directory (gameDir)'],
+ ['standalone_launch_override','параметры запуска или переменные окружения','launch options or environment variables'],
+ ['standalone_shared_state','общую папку сохранений Americas Launcher','shared-save directory in Americas Launcher'],
+ ['multiple_launcher_roots','Несколько установок лаунчера','Multiple launcher installations'],
+]){
+ await click('sync-check');
+ const safe="!document.getElementById('auth-panel').hidden&&!document.getElementById('auth-disconnect').hidden&&!document.getElementById('sync-check').hidden&&!document.getElementById('sync-check').disabled&&document.getElementById('sync-push').hidden&&document.getElementById('sync-push').disabled&&document.getElementById('sync-pull').hidden&&document.getElementById('sync-pull').disabled&&!document.getElementById('confirm').open";
+ await wait(safe+"&&document.documentElement.lang==='ru'&&document.querySelector('.sync-reason')?.textContent.includes("+JSON.stringify(ru)+")&&!/Яндекс|интернет|вход/i.test(document.querySelector('.sync-status')?.textContent)",id+' explains local verification in Russian, not cloud login');
+ await click('lang-btn');
+ await wait(safe+"&&document.documentElement.lang==='en'&&document.querySelector('.sync-reason')?.textContent.includes("+JSON.stringify(en)+")&&!/Yandex|internet|sign.in|login/i.test(document.querySelector('.sync-status')?.textContent)",id+' explains local verification in English, not cloud login');
+ await click('lang-btn');
+}
 await click('sync-check');
 await wait("!document.getElementById('sync-check').hidden&&!document.querySelector('.sync-reason')",'retry rechecks current data without transfer');
 await wait("!document.getElementById('recovery-panel').hidden&&document.getElementById('recovery-versions').textContent.includes('336')&&!document.querySelector('.recovery-restore').disabled",'automatic recovery search sorts verified candidates');
+await wait("document.querySelectorAll('#recovery-panel .recovery-version').length===1&&!document.getElementById('recovery-panel').textContent.includes('329')&&!document.getElementById('recovery-history-dialog').open&&document.getElementById('recovery-history-choice').length===0&&!document.getElementById('recovery-history-open').hidden",'ten backups produce only the newest card; no older rows or choices rendered on startup');
+await click('recovery-history-open');
+await wait("document.getElementById('recovery-history-dialog').open&&document.activeElement.id==='recovery-history-choice'&&document.activeElement.length===9&&document.activeElement.options[0].text.includes('335')&&!Array.from(document.activeElement.options).some(o=>o.text.includes('336'))",'explicit history shows exactly nine earlier versions, sorted by game date then revision');
+await cmd('Emulation.setDeviceMetricsOverride',{width:390,height:700,deviceScaleFactor:1,mobile:false});
+await wait("(()=>{const d=document.getElementById('recovery-history-dialog'),r=d.getBoundingClientRect();return d.scrollWidth<=d.clientWidth+1&&r.left>=0&&r.right<=innerWidth+1})()",'narrow viewport fits the history selector');
+await cmd('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+await cmd('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+await wait("!document.getElementById('recovery-history-dialog').open&&document.getElementById('recovery-history-choice').length===0&&document.activeElement.id==='recovery-history-open'",'Escape closes history, empties older choices and returns focus to opener');
+await cmd('Emulation.setDeviceMetricsOverride',{width:1280,height:850,deviceScaleFactor:1,mobile:false});
+await click('recovery-history-open');await change('recovery-history-choice',x.previous);
+await wait("document.getElementById('recovery-history-facts').textContent.trim().startsWith('9 ')&&!document.getElementById('recovery-history-restore').disabled",'selecting an earlier date updates its details without restoring');
+await click('recovery-history-restore');
+await wait("!document.getElementById('recovery-history-dialog').open&&document.getElementById('confirm').open&&document.getElementById('dlg-body').textContent.includes('329')",'earlier version goes through its own preflight and explicit confirmation');
+await click('dlg-cancel');
+await wait("document.querySelectorAll('#recovery-panel .recovery-version').length===1&&!document.getElementById('confirm').open&&!document.querySelector('.recovery-restore').disabled",'cancelled earlier restore keeps the compact main screen');
 await ev("document.querySelector('.recovery-restore').click()");
 await wait("document.getElementById('confirm').open&&document.getElementById('dlg-body').textContent.includes('336')",'recovery requires explicit confirmation');
 await click('dlg-cancel');
@@ -30,6 +62,9 @@ await ev("document.querySelector('.recovery-restore').click()");
 await wait("document.getElementById('confirm').open&&!document.getElementById('dlg-ok').disabled",'verified automatic conversion confirmation shown');
 await click('dlg-ok');
 await wait("!document.getElementById('confirm').open&&document.getElementById('main').getAttribute('aria-busy')==='false'",'confirmed recovery returns to sync');
+await wait("document.getElementById('recovery-history-open').hidden&&document.querySelectorAll('#recovery-panel .recovery-version').length===1&&!document.getElementById('recovery-scan').disabled",'a rescan with one backup hides history without hiding the newest save');
+await click('recovery-scan');
+await wait("document.getElementById('recovery-versions').childElementCount===0&&document.getElementById('recovery-history-open').hidden&&document.getElementById('recovery-status').textContent.trim().length>0&&!document.getElementById('recovery-pick').disabled",'zero backups show no stale versions; manual ZIP remains available');
 await click('open-migration');
 await wait("document.getElementById('migration-dialog').open&&document.getElementById('migration-from').options.length===7&&!document.getElementById('migration-rescan').disabled",'six auto-detected candidates');
 await wait("document.getElementById('migration-from').value==="+JSON.stringify(x.a)+"&&document.getElementById('migration-to').value===''&&document.getElementById('migration-transfer').disabled",'source selected, destination not auto-selected');
