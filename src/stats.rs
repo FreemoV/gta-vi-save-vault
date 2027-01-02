@@ -258,6 +258,15 @@ fn json_bytes(raw:&[u8])->R<Value>{
     bound(&v)?;Ok(v)
 }
 pub(crate) fn json_file(path:&Path,limit:usize)->Option<Value>{json_bytes(&checked_read(path,limit).ok()?).ok()}
+// Only VODKA's launcher config permits multiple leading UTF-8 byte-order
+// marks (Config::parse_saved). Preserve ordinary-file checks, the byte cap
+// and strict duplicate-key/depth checks. Other JSON formats stay unchanged.
+pub(crate) fn vodka_config_file(path:&Path)->Option<Value>{
+    let bytes=checked_read(path,CONFIG_LIMIT).ok()?;
+    let mut raw=bytes.as_slice();
+    while let Some(rest)=raw.strip_prefix(&[0xEF,0xBB,0xBF]){raw=rest}
+    json_bytes(raw).ok()
+}
 
 
 const PUBLIC_GAME_ID:&str="7952987A";
@@ -410,17 +419,22 @@ fn expected_runner_path(base:&Path,save:&Path,indexed:bool,config:Option<&Value>
         base.join("AmericasLauncher").join("sources").join(name).join("target").join("release").join(KNOWN_RUNNER)).collect();
     // Configured custom/linked copies are outside the intentionally narrow
     // automatic contract; default native folder detection never guesses them.
-    let moved=config.is_some_and(|c|["VodkaRoot","VodkaInstallDir"].iter().any(|k|
-        c.get(*k).and_then(Value::as_str).is_some_and(|v|!v.is_empty()&&!same_path(Path::new(v),&base.join("vodka"))))
+    let moved=config.is_some_and(|c|
+        c.get("VodkaRoot").and_then(Value::as_str).is_some_and(|v|!v.is_empty()&&!same_path(Path::new(v),&base.join("vodka")))
         ||c.get("LinkedRunners").and_then(Value::as_object).is_some_and(|m|m.contains_key("vodka")||m.contains_key("vodka-rdna")));
     if moved{return None}
+    use crate::americas_latest::{install_folder,conflicting_registration,InstallKind};
+    let registered=|id:&str,kind:InstallKind,root:&Path|
+        !install_folder(config,id,kind).blocks_expected(root)&&!conflicting_registration(config,id,kind,root);
     let mut found=Vec::new();
-    if !legacy_root(save)&&(indexed||history||selected.is_some())&&ordinary(&direct,false).is_ok(){found.push(direct.clone())}
+    if !legacy_root(save)&&(indexed||history||selected.is_some())&&ordinary(&direct,false).is_ok()
+        &&registered("vodka",InstallKind::Release,&base.join("vodka")){found.push(direct.clone())}
     // An old compiled checkout may use the old save/data location. Any
     // simultaneous ordinary installation is ambiguous rather than guessed.
     for (i,p) in legacy.iter().enumerate(){
         let id=if i==0{"vodka"}else{"vodka-rdna"};
-        if selected==Some(id)&&ordinary(p,false).is_ok(){found.push(p.clone())}
+        let source_root=base.join("AmericasLauncher").join("sources").join(id);
+        if selected==Some(id)&&ordinary(p,false).is_ok()&&registered(id,InstallKind::Source,&source_root){found.push(p.clone())}
     }
     if found.len()!=1{return None}
     if found[0]==direct&&legacy.iter().any(|p|ordinary(p,false).is_ok()){return None}
@@ -2210,6 +2224,235 @@ mod tests{
         assert_eq!(found.len(),1);assert_eq!(found[0]["reason"],"overlapping_registrations");
         assert_eq!(found[0]["autoEligible"],false);assert_eq!(found[0]["archiveEligible"],false);
     }
+    #[test]fn americas375_vodka_direct_release_registration_overrides_legacy_but_not_data_override(){
+        let (_t,b,p)=default_fixture("vodka");
+        let fixed=b.join("vodka");let exe=fixed.join("vodka.exe");put(&exe,b"synthetic metadata only");
+        let group=slot(&p,1,1,&header_bytes(day(4),0.3,"Native"),PROFILE_FIXTURE);
+        let before=fs::read(group.join("0")).unwrap();
+        let old=b.join("elsewhere");put(&old.join("vodka.exe"),b"different unsupported install");
+        let mut cfg=json!({"SelectedRunnerId":"vodka","VodkaInstallDir":old,
+            "RunnerInstallFolders":{"VoDkA":fixed}});
+        discovery_config(&b,&cfg);
+        assert_eq!(expected_runner_path(&b,&p,false,Some(&cfg)),Some(exe.clone()));
+        let discover=||discovery_at_with_roaming(std::slice::from_ref(&b),None);
+        assert_eq!(discover()["processVerified"],true);
+        for (map,data) in [
+            (json!({"VoDkA":old}),json!("")),
+            (json!({"VoDkA":fixed,"custom2:release":fixed}),json!("")),
+            (json!({"VoDkA":fixed,"vodka":old}),json!("")),
+            (json!({"vodka":"..\\outside"}),json!("")),
+            (json!({"vodka:release":fixed}),json!("")),
+            (json!({"vodka":fixed}),json!(old)),
+        ] {
+            cfg["RunnerInstallFolders"]=map;cfg["VodkaRoot"]=data;
+            discovery_config(&b,&cfg);
+            assert_eq!(expected_runner_path(&b,&p,false,Some(&cfg)),None,"{cfg}");
+            let discovery=discover();
+            let row=discovery["candidates"].as_array().unwrap().iter()
+                .find(|r|r["path"].as_str().is_some_and(|s|same_path(Path::new(s),&p))).unwrap();
+            assert_eq!(row["processVerified"],false,"{cfg}");
+            assert_eq!(row["migrationEligible"],false,"{cfg}");
+        }
+        assert_eq!(before,fs::read(group.join("0")).unwrap());
+    }
+    #[test]fn americas375_vodka_source_registration_is_not_release_registration(){
+        let (_t,b,p)=default_fixture("larp");let root=b.join("AmericasLauncher/sources/vodka");
+        let exe=root.join("target/release/vodka.exe");put(&exe,b"synthetic metadata only");
+        slot(&p,1,1,&header_bytes(day(5),0.3,"Build"),PROFILE_FIXTURE);
+        let elsewhere=b.join("releases/manual");
+        let mut cfg=json!({"SelectedRunnerId":"vodka","VodkaInstallDir":elsewhere,
+            "RunnerInstallFolders":{"VODKA:SOURCE":root,"vodka":elsewhere}});
+        discovery_config(&b,&cfg);
+        assert_eq!(expected_runner_path(&b,&p,false,Some(&cfg)),Some(exe));
+        for map in [json!({"vodka:source":elsewhere,"vodka":root}),
+            json!({"vodka:source":root,"custom:release":root}),
+            json!({"vodka:source":12,"vodka":root})] {
+            cfg["RunnerInstallFolders"]=map;discovery_config(&b,&cfg);
+            assert_eq!(expected_runner_path(&b,&p,false,Some(&cfg)),None,"{cfg}");
+        }
+    }
+    #[test]fn americas375_managed_move_overrides_legacy_and_never_promotes_unverified_install(){
+        for (id,legacy_field,fixed_name,moved_id,marker) in [
+            ("vodka-continued","VodkaContinuedDir","vodka-continued","vodka-continued-moved","vodka-continued.exe"),
+            ("lmb","LmbDir","larp-more-better","lmb-moved","bin/larp.exe"),
+        ] {
+            let (_t,b,_)=default_fixture("vodka");let fixed=b.join(fixed_name);
+            let old=b.join("old");let new=b.join("new");
+            let title=b.join("title/game_scarlett_master.exe");put(&title,b"synthetic");
+            let save_of=|root:&Path|root.join("data/7952987A/saves");
+            let mut snapshots=Vec::new();
+            for (root,d) in [(&fixed,2),(&old,3),(&new,4)] {
+                put(&root.join(marker),b"synthetic");
+                let file=slot(&save_of(root),1,1,&header_bytes(day(d),0.3,"C"),PROFILE_FIXTURE).join("0");
+                snapshots.push((file.clone(),fs::read(file).unwrap()));
+            }
+            let mut cfg=json!({"SelectedRunnerId":id,"GameExe":title,
+                "RunnerInstallFolders":{id.to_ascii_uppercase():new}});
+            cfg[legacy_field]=json!(old);
+            discovery_config(&b,&cfg);
+            let discover=||discovery_at_with_roaming(std::slice::from_ref(&b),None);
+            let d=discover();let rows=d["candidates"].as_array().unwrap();
+            let fixed_row=rows.iter().find(|r|r["path"].as_str().is_some_and(|s|same_path(Path::new(s),&save_of(&fixed)))).unwrap();
+            assert_eq!(fixed_row["autoEligible"],false,"{id}");
+            assert_eq!(fixed_row["migrationEligible"],false,"{id}");
+            assert_eq!(fixed_row["reason"],"previous_install_location","{id}");
+            let new_row=rows.iter().find(|r|r["runnerId"]==moved_id).unwrap();
+            assert!(new_row["path"].as_str().is_some_and(|s|same_path(Path::new(s),&save_of(&new))),"{id}");
+            assert_eq!(new_row["archiveEligible"],true,"{id}");
+            assert_eq!(new_row["migrationEligible"],false,"{id}");
+            assert_eq!(new_row["autoEligible"],false,"{id}");
+            assert!(!rows.iter().any(|r|r["path"].as_str().is_some_and(|s|same_path(Path::new(s),&save_of(&old)))),"{id}");
+            assert_eq!(d["paths"],json!([]));
+            for bad in [json!({id:42}),json!({id:new,id.to_ascii_uppercase():old}),
+                json!({id:b.join("missing")}),json!({id:"./unresolved"})] {
+                cfg["RunnerInstallFolders"]=bad;discovery_config(&b,&cfg);
+                let d=discover();let rows=d["candidates"].as_array().unwrap();
+                assert!(!rows.iter().any(|r|r["runnerId"]==moved_id),"{cfg}");
+                assert_eq!(d["paths"],json!([]),"{cfg}");
+            }
+            // Returning to an explicitly registered standard root ignores leftover
+            // legacy fields, but does not confer any proof absent from that root.
+            cfg["RunnerInstallFolders"]=json!({id.to_ascii_uppercase():fixed});discovery_config(&b,&cfg);
+            let d=discover();let rows=d["candidates"].as_array().unwrap();
+            assert!(!rows.iter().any(|r|r["runnerId"]==moved_id),"{id}");
+            assert!(rows.iter().any(|r|r["path"].as_str().is_some_and(|s|same_path(Path::new(s),&save_of(&fixed)))&&r["reason"]!="previous_install_location"),"{id}");
+            for (file,contents) in snapshots {assert_eq!(fs::read(file).unwrap(),contents);}
+        }
+    }
+    #[test]fn americas375_two_managed_registrations_for_one_tree_are_preservation_only(){
+        let (_t,b,_)=default_fixture("vodka");let root=b.join("adopted");
+        let save=root.join("data/7952987A/saves");
+        put(&root.join("bin/larp.exe"),b"synthetic");put(&root.join("vodka-continued.exe"),b"synthetic");
+        slot(&save,1,1,&header_bytes(day(7),0.4,"Overlap"),PROFILE_FIXTURE);
+        discovery_config(&b,&json!({"RunnerInstallFolders":{"LMB":root,"VoDkA-CoNtInUeD":root},
+            "LmbDir":b.join("old-lmb"),"VodkaContinuedDir":b.join("old-continued")}));
+        let d=discovery_at_with_roaming(std::slice::from_ref(&b),None);
+        let rows:Vec<_>=d["candidates"].as_array().unwrap().iter().filter(|r|r["path"].as_str().is_some_and(|s|same_path(Path::new(s),&save))).collect();
+        assert_eq!(rows.len(),1,"{d}");
+        assert_eq!(rows[0]["autoEligible"],false);assert_eq!(rows[0]["migrationEligible"],false);
+        assert_eq!(rows[0]["archiveEligible"],false);assert_eq!(rows[0]["readOnlyEligible"],false);
+        assert_eq!(rows[0]["reason"],"overlapping_registrations");
+        assert_eq!(d["paths"],json!([]));
+    }
+    #[test]fn americas375_foreign_registration_blocks_selected_standalone_sync(){
+        let (_t,b,_)=default_fixture("vodka");
+        let root=b.join("Games/Explicit");let save=root.join("data/7952987A/saves");
+        let core=root.join("bin/vodka-continued.exe");put(&core,b"synthetic core");
+        put(&root.join("vodka-continued-launcher.exe"),b"synthetic launcher");
+        let game=b.join("title");put(&game.join("game_scarlett_master.exe"),b"synthetic title");
+        let group=slot(&save,1,1,&header_bytes(day(8),0.25,"Standalone"),PROFILE_FIXTURE);
+        let before=fs::read(group.join("0")).unwrap();
+        put_json(&root.join("launcher-config.json"),&json!({"paths":{"larpExe":core,
+            "dataDir":root.join("data"),"gameDir":game}}));
+        let get=||{
+            let bases=std::slice::from_ref(&b);
+            let d=discovery_at_with_roaming(bases,None);
+            crate::runner_discovery::selected_candidate_at(&save,d["candidates"].as_array().unwrap(),bases,None)
+        };
+        discovery_config(&b,&json!({"RunnerInstallFolders":{"custom3:source":b.join("unrelated")}}));
+        let selected=get().expect("ordinary independent configured standalone");
+        assert_eq!(selected["migrationEligible"],true,"{selected}");
+        assert_eq!(selected["autoEligible"],true);
+        for map in [json!({"custom3:source":root}),json!({"LMB":root}),
+            json!({"vodka-continued":root,"CUSTOM2:RELEASE":root}),
+            json!({"vodka-continued":root,"cnf-community":root})] {
+            discovery_config(&b,&json!({"RunnerInstallFolders":map}));
+            assert!(get().is_none_or(|r|r["autoEligible"]!=true&&r["migrationEligible"]!=true),"{map}");
+        }
+        // Releasing only the unrelated claims restores independent selection;
+        // neither the failed selection nor inspection has written any save bytes.
+        discovery_config(&b,&json!({"RunnerInstallFolders":{"VODKA-CONTINUED":root}}));
+        assert_eq!(get().unwrap()["autoEligible"],true);
+        assert_eq!(before,fs::read(group.join("0")).unwrap());
+    }
+    #[test]fn americas375_tequila_native_and_legacy_keep_distinct_registered_players_without_writes(){
+        let (_t,b,_)=default_fixture("vodka");
+        let native=b.join("tequila-n");let legacy=b.join("tequila/runner");
+        put(&native.join("tequila.exe"),b"synthetic image");
+        put(&native.join("tequila-portable.txt"),b"portable");
+        let mut allowed=Vec::<(PathBuf,&str,Option<&str>)>::new();
+        let mut excluded=Vec::<PathBuf>::new();let mut snapshots=Vec::new();
+        for (root,id,player,other) in [(&native,"tequila-americas-native","p2","p3"),
+            (&legacy,"tequila-americas","p3","p2")] {
+            let title=root.join("data/7952987A");
+            put(&title.join("profiles.txt"),format!("main\t0\tMain\n{player}\t1\tPlayer\nbenchmark\t0\tBench\n").as_bytes());
+            allowed.push((title.join("saves"),id,None));
+            allowed.push((title.join("profiles").join(player).join("saves"),id,Some(player)));
+            for nonexistent in [other,"benchmark","main","p99"] {
+                excluded.push(title.join("profiles").join(nonexistent).join("saves"));
+            }
+        }
+        for (i,p) in allowed.iter().map(|(p,_,_)|p).chain(&excluded).enumerate() {
+            let group=slot(p,1,1,&header_bytes(day(i as u32+1),0.25,"Tequila fixture"),PROFILE_FIXTURE);
+            let file=group.join("0");snapshots.push((file.clone(),fs::read(file).unwrap()));
+        }
+        discovery_config(&b,&json!({"SelectedRunnerId":"tequila","RunnerInstallFolders":{"TEQUILA":native}}));
+        let bases=std::slice::from_ref(&b);let d=discovery_at_with_roaming(bases,None);
+        let rows=d["candidates"].as_array().unwrap();
+        let tequila_rows:Vec<_>=rows.iter().filter(|r|matches!(r["runnerId"].as_str(),Some("tequila-americas"|"tequila-americas-native"))).collect();
+        assert_eq!(tequila_rows.len(),4,"{d}");
+        for (p,id,player) in allowed {
+            let matching:Vec<_>=tequila_rows.iter().filter(|r|r["path"].as_str().is_some_and(|s|same_path(Path::new(s),&p))).collect();
+            assert_eq!(matching.len(),1,"{p:?}");let row=matching[0];
+            assert_eq!(row["runnerId"],id);assert_eq!(row["runnerPlayerId"],json!(player));
+            assert_eq!(row["archiveEligible"],true,"{row}");
+            assert_eq!(row["autoEligible"],false);assert_eq!(row["migrationEligible"],false);
+            assert!(row["titleImage"].is_null());
+            let selected=crate::runner_discovery::selected_candidate_at(&p,rows,bases,None).unwrap();
+            assert_eq!(selected["autoEligible"],false);assert_eq!(selected["migrationEligible"],false);
+        }
+        for p in excluded {
+            assert!(!rows.iter().any(|r|r["path"].as_str().is_some_and(|s|same_path(Path::new(s),&p))),"{p:?}");
+            assert!(crate::runner_discovery::selected_candidate_at(&p,rows,bases,None).is_none());
+        }
+        assert_eq!(d["paths"],json!([]));
+        for (file,contents) in snapshots {assert_eq!(fs::read(file).unwrap(),contents);}
+    }
+    #[test]fn americas375_cnf_original_legacy_is_not_the_new_default(){
+        let (_t,b,_)=default_fixture("vodka");
+        let old=b.join("CNF-Larp");let native=b.join("cnf");
+        let title=b.join("title/game_scarlett_master.exe");put(&title,b"synthetic metadata only");
+        let mut snapshots=Vec::new();
+        for (root,d) in [(&old,3),(&native,4)] {
+            put(&root.join("bin/larp.exe"),b"synthetic metadata only");
+            let group=slot(&root.join("data/7952987A/saves"),1,1,&header_bytes(day(d),0.25,"CNF"),PROFILE_FIXTURE);
+            let file=group.join("0");snapshots.push((file.clone(),fs::read(file).unwrap()));
+        }
+        let get=|cfg:Value|{
+            discovery_config(&b,&cfg);
+            let d=discovery_at_with_roaming(std::slice::from_ref(&b),None);
+            let rows=d["candidates"].as_array().unwrap();
+            let pick=|root:&Path|rows.iter().find(|r|r["path"].as_str().is_some_and(|s|same_path(Path::new(s),&root.join("data/7952987A/saves")))).unwrap().clone();
+            [pick(&old),pick(&native)]
+        };
+        let mut cfg=json!({"SelectedRunnerId":"cnf-original","CnfTag":"synthetic","GameExe":title});
+        let expect=|rows:[Value;2],old_allowed:bool,native_allowed:bool|{
+            for (row,writable) in rows.iter().zip([old_allowed,native_allowed]) {
+                assert_eq!(row["archiveEligible"],true,"{row}");
+                assert_eq!(row["autoEligible"],writable,"{row}");
+                assert_eq!(row["migrationEligible"],writable,"{row}");
+            }
+        };
+        // The current installation is discoverable for preservation only until its
+        // independent build/save proof is implemented. No default can authorize the old root.
+        expect(get(cfg.clone()),false,false);
+        cfg["CnfFolder"]=json!(old);expect(get(cfg.clone()),true,false);
+        cfg["RunnerInstallFolders"]=json!({"CNF-ORIGINAL":native});expect(get(cfg.clone()),false,false);
+        cfg["CnfFolder"]=json!(native);
+        cfg["RunnerInstallFolders"]=json!({"cnf-original":old});expect(get(cfg.clone()),true,false);
+        // The current CNF binary or GameSave directory is a different layout,
+        // even if an old LARP executable and native save tree also remain.
+        put(&old.join("bin/cnf.exe"),b"synthetic CNF v2 marker");
+        expect(get(cfg.clone()),false,false);
+        fs::remove_file(old.join("bin/cnf.exe")).unwrap();
+        fs::create_dir(old.join("GameSave")).unwrap();
+        expect(get(cfg.clone()),false,false);
+        fs::remove_dir(old.join("GameSave")).unwrap();
+        expect(get(cfg.clone()),true,false);
+        cfg["RunnerInstallFolders"]=json!({"CNF-ORIGINAL":old,"cnf-original":native});
+        expect(get(cfg),false,false);
+        for (file,contents) in snapshots {assert_eq!(fs::read(file).unwrap(),contents);}
+    }
     #[test]fn tequila082_detects_registered_players_but_not_benchmark_or_names_as_paths(){
         let (_t,b,_)=default_fixture("vodka");let roaming=b.join("roaming");
         let title=roaming.join("app.tequila.launcher/data/7952987A");
@@ -2254,6 +2497,9 @@ mod tests{
         fs::remove_file(&conf).unwrap();assert_eq!(get().unwrap()["autoEligible"],true);
         let mut bad=good.clone();bad["paths"]["dataDir"]=json!(b.join("other"));
         put_json(&conf,&bad);assert!(get().is_none());
+        // The rejected explicit source stays absent from every writable
+        // list, but the status panel can say what to correct in the launcher.
+        assert_eq!(crate::runner_discovery::explicit_standalone_issue_at(&p,std::slice::from_ref(&b),Some(&roaming)),Some("standalone_data_path"));
         put_json(&conf,&good);
         // One explicit move to this same standalone registration is safe;
         // the moved catalogue entry alone may not supply proof.
@@ -2297,6 +2543,88 @@ mod tests{
         put_json(&cfg,&json!({"paths":{"larpExe":host,"dataDir":b.join("other"),"gameDir":game}}));
         let blocked=get();assert_eq!(blocked["canPush"],false);assert_eq!(blocked["state"],"blocked");
         assert!(fs::read_dir(&cloud).unwrap().next().is_none());
+        assert_eq!(before,fs::read(group.join("0")).unwrap());
+    }
+    #[test]fn vodka092_standalone_bin_core_keeps_original_data_and_clock(){
+        // The Windows launcher probes its own bin/vodka-continued.exe as well
+        // as a sibling core. The config/counter belong to the launcher, not bin.
+        let (_t,b,p)=default_fixture("vodka");let install=b.join("Games/Portable");
+        let core=install.join("bin/vodka-continued.exe");
+        put(&core,b"isolated core");put(&install.join("vodka-continued-launcher.exe"),b"isolated launcher");
+        let game=b.join("Game");put(&game.join("game_scarlett_master.exe"),b"isolated title");
+        let group=slot(&p,1,1,&header_bytes(day(4),0.25,"Bin core"),PROFILE_FIXTURE);
+        let before=fs::read(group.join("0")).unwrap();
+        let roaming=b.join("Roaming");let home=roaming.join("app.skuza.vodka");
+        let good=json!({"paths":{"larpExe":core,"dataDir":b.join("vodka/data"),"gameDir":game}});
+        let conf=home.join("launcher-config.json");put_json(&conf,&good);
+        put_json(&home.join("playtime.json"),&json!({"version":1,"totalSeconds":5400,"lastSessionSeconds":10}));
+        let get=||{
+            let d=discovery_at_with_roaming(std::slice::from_ref(&b),Some(&roaming));
+            d["candidates"].as_array().unwrap().iter().find(|r|r["path"]==json!(p)).unwrap().clone()
+        };
+        let row=get();assert_eq!(row["migrationEligible"],true,"{}",row["reason"]);
+        assert_eq!(row["autoEligible"],true);assert_eq!(row["executablePath"],json!(core));
+        assert_eq!(row["processVerified"],false);
+        assert_eq!(crate::runner_discovery::launcher_counter(&row,Some(&roaming)),Some(5400));
+        // No other executable is guessed when the one actually recorded moves.
+        fs::rename(&core,install.join("vodka-continued.exe")).unwrap();
+        assert_eq!(get()["autoEligible"],false);
+        assert_eq!(before,fs::read(group.join("0")).unwrap());
+    }
+    #[test]fn vodka092_launcher_bom_and_competing_launchers(){
+        let (_t,b,p)=default_fixture("vodka");let install=b.join("External");
+        let core=install.join("bin/vodka-continued.exe");
+        put(&core,b"isolated");put(&install.join("vodka-continued-launcher.exe"),b"launcher");
+        let game=b.join("title");put(&game.join("game_scarlett_master.exe"),b"title");
+        let group=slot(&p,1,1,&header_bytes(day(4),0.25,"Roaming"),PROFILE_FIXTURE);
+        let before=fs::read(group.join("0")).unwrap();
+        let roaming=b.join("Roaming");
+        let cfg=roaming.join("app.skuza.vodka/launcher-config.json");
+        let valid=json!({"paths":{"larpExe":core,"gameDir":game,"dataDir":b.join("vodka/data")}});
+        let mut bytes=vec![0xef,0xbb,0xbf,0xef,0xbb,0xbf];
+        bytes.extend(serde_json::to_vec(&valid).unwrap());put(&cfg,&bytes);
+        let get=||{
+            let d=discovery_at_with_roaming(std::slice::from_ref(&b),Some(&roaming));
+            d["candidates"].as_array().unwrap().iter().find(|r|r["path"]==json!(p)).unwrap().clone()
+        };
+        assert_eq!(get()["autoEligible"],true);
+        // An explicitly configured second launcher for this core is not
+        // merged by basename, even though its title and data paths agree.
+        put(&install.join("bin/vodka-continued-launcher.exe"),b"second launcher");
+        let row=get();assert_eq!(row["migrationEligible"],false);assert_eq!(row["reason"],"multiple_launcher_roots");
+        fs::remove_file(install.join("bin/vodka-continued-launcher.exe")).unwrap();
+        // Existing malformed portable record wins over the usable roaming
+        // record; accepting BOMs never makes duplicate JSON fields valid.
+        put(&install.join("launcher-config.json"),b"\xEF\xBB\xBF\xEF\xBB\xBF{\"paths\":{},\"paths\":{}}");
+        let row=get();assert_eq!(row["reason"],"standalone_config");assert_eq!(row["migrationEligible"],false);
+        assert_eq!(before,fs::read(group.join("0")).unwrap());
+    }
+    #[test]fn vodka092_cosmetic_env_is_not_a_location_override(){
+        let (_t,b,p)=default_fixture("vodka");let install=b.join("vodka");
+        let core=install.join("vodka-continued.exe");put(&core,b"fixture");
+        put(&install.join("vodka-continued-launcher.exe"),b"fixture");
+        let game=b.join("Game");put(&game.join("game_scarlett_master.exe"),b"fixture");
+        let group=slot(&p,1,1,&header_bytes(day(4),0.25,"Graphics only"),PROFILE_FIXTURE);
+        let before=fs::read(group.join("0")).unwrap();
+        let conf=install.join("launcher-config.json");
+        let good=json!({"paths":{"larpExe":core,"dataDir":install.join("data"),"gameDir":game}});
+        let get=|env:&str|{
+            let mut cfg=good.clone();cfg["launch"]=json!({"customEnv":env});put_json(&conf,&cfg);
+            let d=discovery_at_with_roaming(std::slice::from_ref(&b),None);
+            d["candidates"].as_array().unwrap().iter().find(|r|r["path"]==json!(p)).unwrap().clone()
+        };
+        for text in [" ; ","larp_allow_taa_off = 1;","LARP_ALLOW_TAA_OFF=0"]{
+            let row=get(text);assert_eq!(row["autoEligible"],true,"{text}: {}",row["reason"]);
+            assert_eq!(row["processVerified"],false);
+        }
+        for text in ["LARP_DATA_DIR=other","LARP_UNKNOWN=1","LARP_ALLOW_TAA_OFF=1;LARP_SAVE_PROFILE=x",
+                     "LARP_ALLOW_TAA_OFF=1;larp_allow_taa_off=0","LARP_ALLOW_TAA_OFF=path"]{
+            let row=get(text);assert_eq!(row["autoEligible"],false);assert_eq!(row["reason"],"standalone_launch_override");
+        }
+        put_json(&conf,&good);fs::remove_file(game.join("game_scarlett_master.exe")).unwrap();
+        let d=discovery_at_with_roaming(std::slice::from_ref(&b),None);
+        let row=d["candidates"].as_array().unwrap().iter().find(|r|r["path"]==json!(p)).unwrap();
+        assert_eq!(row["autoEligible"],false);assert_eq!(row["reason"],"standalone_game_path");
         assert_eq!(before,fs::read(group.join("0")).unwrap());
     }
     #[test]fn vodka114_launcher_counter_uses_only_bound_config_no_sum_and_no_writes(){

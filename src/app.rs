@@ -135,6 +135,25 @@ fn cloud_revision(status: &Value) -> Option<String> {
 fn blocked(reason: &str) -> Value {
     json!({"state":"blocked","local":null,"cloud":null,"reason":reason,"canPush":false,"canPull":false})
 }
+// Only an independently eligible candidate may proceed to cloud checks.
+// Diagnostics refine generic catalogue reasons, but cannot confer eligibility.
+fn runner_block_status(
+    candidate: Option<&Value>,
+    explicit_issue: impl FnOnce() -> Option<&'static str>,
+) -> Option<Value> {
+    if candidate.is_some_and(|row| row["autoEligible"] == true && row["migrationEligible"] == true) {
+        return None;
+    }
+    let listed = candidate.and_then(|row| row["reason"].as_str());
+    let reason = match listed {
+        None | Some("relocated_archive_only") | Some("runner_unverified") | Some("runner_not_detected") =>
+            explicit_issue().or(listed),
+        _ => listed,
+    }.unwrap_or("runner_not_detected");
+    let mut status = blocked("The selected local runner profile is not independently verified. Close the game and check again, or inspect the runner in the migration wizard.");
+    status["runnerVerification"] = json!(reason);
+    Some(status)
+}
 fn unconfigured() -> Value {
     json!({"state":"unconfigured","local":null,"cloud":null,"reason":null,"canPush":false,"canPull":false})
 }
@@ -403,11 +422,10 @@ impl App {
         let extended = self.native_windows && !self.synthetic && crate::runner_discovery::is_extended_path(local);
         if extended {
             let candidate=crate::runner_discovery::candidate_for_path(local);
-            if candidate.as_ref().is_none_or(|row|row["autoEligible"]!=true||row["migrationEligible"]!=true){
-                let reason=candidate.as_ref().and_then(|row|row["reason"].as_str()).unwrap_or("runner_not_detected");
-                let mut status=blocked("The selected local runner profile is not independently verified. Close the game and check again, or inspect the runner in the migration wizard.");
-                status["runnerVerification"]=json!(reason);
-                return self.flags(cfg,status)
+            if let Some(status) = runner_block_status(candidate.as_ref(), ||
+                crate::runner_discovery::explicit_standalone_issue_at(local, &stats::local_bases(), stats::roaming_data().as_deref())
+            ) {
+                return self.flags(cfg, status);
             }
         }
         let mut value = if cfg.save_dir.is_empty()
@@ -1732,6 +1750,56 @@ mod tests {
             app.post("config", payload(false)).unwrap();
         }
         app.post("config", payload(watch)).unwrap()
+    }
+    #[test]
+    fn relocated_runner_diagnostic_uses_standalone_data_path_without_permitting_sync() {
+        let temp = tempfile::tempdir().unwrap();
+        #[cfg(not(windows))]
+        let base = temp.path().canonicalize().unwrap();
+        #[cfg(windows)]
+        let base = temp.path().to_path_buf();
+        let install = base.join("PortableVodka");
+        let save = install.join("data/7952987A/saves");
+        fs::create_dir_all(&save).unwrap();
+        let sentinel = save.join("fixture-save");
+        fs::write(&sentinel, b"synthetic-checkpoint").unwrap();
+        let core = install.join("vodka-continued.exe");
+        fs::write(&core, b"fixture-core").unwrap();
+        fs::write(install.join("vodka-continued-launcher.exe"), b"fixture-launcher").unwrap();
+        let game = base.join("Game");
+        fs::create_dir(&game).unwrap();
+        fs::write(game.join("game_scarlett_master.exe"), b"fixture-title").unwrap();
+        let wrong_data = base.join("WrongData");
+        fs::create_dir(&wrong_data).unwrap();
+        let cfg = install.join("launcher-config.json");
+        let config_bytes = serde_json::to_vec(&json!({
+            "paths":{"larpExe":core,"gameDir":game,"dataDir":wrong_data}
+        })).unwrap();
+        fs::write(&cfg, &config_bytes).unwrap();
+
+        // Simulate the read-only relocated catalogue row. Resolve its diagnostic
+        // using the real standalone verification against the isolated files.
+        let mut row = json!({"autoEligible":false,"migrationEligible":false,"reason":"relocated_archive_only"});
+        let status = runner_block_status(Some(&row), ||
+            crate::runner_discovery::explicit_standalone_issue_at(&save, std::slice::from_ref(&base), None)
+        ).unwrap();
+        assert_eq!(status["runnerVerification"], "standalone_data_path");
+        assert_eq!(status["state"], "blocked");
+        assert_eq!(status["canPush"], false);
+        assert_eq!(status["canPull"], false);
+        assert!(status["local"].is_null() && status["cloud"].is_null());
+
+        // Preserve a specific safety diagnostic; do not probe more permissive
+        // routes, and do not conflate an informational reason with permission.
+        row["reason"] = json!("overlapping_registrations");
+        let status = runner_block_status(Some(&row), || panic!("specific block must take precedence")).unwrap();
+        assert_eq!(status["runnerVerification"], "overlapping_registrations");
+        row["reason"] = json!("relocated_archive_only");
+        let status = runner_block_status(Some(&row), || None).unwrap();
+        assert_eq!(status["runnerVerification"], "relocated_archive_only");
+        assert_eq!(status["state"], "blocked");
+        assert_eq!(fs::read(&sentinel).unwrap(), b"synthetic-checkpoint");
+        assert_eq!(fs::read(&cfg).unwrap(), config_bytes);
     }
     #[test]
     fn migration_endpoints_cannot_inspect_native_or_mutate_in_synthetic_session() {

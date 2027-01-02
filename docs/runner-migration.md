@@ -1,6 +1,16 @@
 # Runner migration
 
-> 0.9.1 Preview compatibility guide. Conditional structural support is not a real in-game load/resave guarantee. The previous 0.9.0 Preview remains available.
+> 0.9.2 Preview compatibility guide. Conditional structural support is not a real in-game load/resave guarantee. The previous 0.9.0 Preview remains available.
+
+## 0.9.2 runner review
+
+- VODKA Continued 1.1.5 Stable and 1.1.6 Beta 2 use the same documented save root and launcher-counter schema as 1.1.4. Portable configuration takes precedence over the existing legacy F: configuration, then Roaming. The Windows launcher can put its core in `bin/`; that does not make `bin` the save root. Only explicitly verified paths and narrowly recognized non-routing graphics options are accepted.
+- Americas Launcher 3.7.5 gives `RunnerInstallFolders` precedence over legacy fields. Conflicting or unsafe registrations remain blocked; never silently use an old installation. The current Original default is `LocalAppData/cnf`, not `CNF-Larp`. The latter can only be promoted with an explicit matching registration; CNF v2 `GameSave` is a different, unsupported write format.
+- Tequila 2.0.0 is Native-only; player profiles are still separate from benchmark data. Americas-managed `tequila-n/data` is distinct from the old `tequila/runner/data` migration source.
+- Suspect 3.3.1 still separates Classic and Native live data. MERLIN 0.0.7 retains the same live `saves` route. Backup libraries and caches are not live saves.
+- Runner version is not a game-build fingerprint. No new game-build or arbitrary cross-profile write support is implied.
+
+Sources: [VODKA saves](https://git.gtahub.st/ClemEsBot1/vodka-continued/src/tag/vodka-continued-1.1.5/launcher/src-tauri/SAVES.md), [Americas install paths](https://github.com/isaac-btw/AmericasLauncher/blob/v3.7.5/src/AmericasLauncher/Services/RunnerInstallPaths.cs), [Americas CNF storage resolver](https://github.com/isaac-btw/AmericasLauncher/blob/v3.7.5/src/AmericasLauncher/Services/RunnerStorage/RunnerStorageResolver.cs), [CNF v2 save format](https://github.com/isaac-btw/AmericasLauncher/blob/v3.7.5/src/AmericasLauncher/MainWindow.CnfV2Saves.cs), [Americas Tequila](https://github.com/isaac-btw/AmericasLauncher/blob/v3.7.5/src/AmericasLauncher/Services/TequilaService.cs), [Tequila 2.0.0](https://github.com/recompdev/tequila/releases/tag/v2.0.0), [Suspect 3.3.1](https://github.com/DKSus17/Suspect/releases/tag/v3.3.1), [MERLIN 0.0.7](https://github.com/neon-agi/merlin/blob/v0.0.7/crates/merlin-hle/src/runtime.rs).
 
 ## 0.9.1 local verification hotfix
 

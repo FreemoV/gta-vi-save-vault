@@ -11,5 +11,7 @@ pub mod app;
 pub(crate) mod save_decode;
 pub(crate) mod live_metrics;
 
+pub(crate) mod americas_latest;
+pub(crate) mod tequila_latest;
 pub(crate) mod runner_discovery;
 pub mod runner_transfer;
